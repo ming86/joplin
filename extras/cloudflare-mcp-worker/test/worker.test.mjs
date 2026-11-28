@@ -10,6 +10,7 @@ const PUBLIC_URL = 'https://joplin-mcp.example.com';
 const CLIENT_ID = 'test-google-client';
 const DAY_SECONDS = 24 * 60 * 60;
 const REFRESH_TOKEN_TTL_SECONDS = 365 * DAY_SECONDS;
+const WORKER_BUNDLE = readFileSync('dist/index.js', 'utf8');
 
 /** Hash a verifier exactly as public MCP and Google OAuth clients do for PKCE. */
 async function challenge(verifier) {
@@ -23,37 +24,102 @@ function cookie(response, prefix) {
 	return header.split(';')[0];
 }
 
-test('runs consent, Google OIDC, OAuth PKCE and authenticated forwarding in workerd', async t => {
+/** Create a Miniflare runtime hosting the built Worker bundle with synthetic bindings. */
+function createRuntime({
+	variables = {},
+	rateLimit = { limit: 20, period: 60 },
+	sidecarHandler = async () => Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } }),
+	sidecarBinding,
+	extraWorkers = [],
+	outboundHandler = async request => { throw new Error(`Unexpected public HTTP request: ${request.url}`); },
+	onStructuredLog,
+} = {}) {
+	const envVars = {
+		PUBLIC_URL,
+		ALLOWED_GOOGLE_EMAIL: 'allowed@example.com',
+		GOOGLE_OAUTH_CLIENT_ID: CLIENT_ID,
+		GOOGLE_OAUTH_CLIENT_SECRET: 'test-google-secret',
+		JOPLIN_MCP_BEARER_TOKEN: 'test-sidecar-secret',
+		...variables,
+	};
+	return new Miniflare({
+		...(onStructuredLog ? { handleStructuredLogs: onStructuredLog } : {}),
+		workers: [{
+			config: {
+				name: 'joplin-mcp',
+				compatibilityDate: '2026-10-21',
+				compatibilityFlags: ['nodejs_compat'],
+				manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents: WORKER_BUNDLE } } },
+				env: {
+					...Object.fromEntries(Object.entries(envVars).map(([key, value]) => [key, { type: 'text', value }])),
+					// VPC Services require remote connectivity; only this test substitutes a local fetcher.
+					JOPLIN_MCP: sidecarBinding ?? { type: 'fetcher', handler: sidecarHandler },
+					OAUTH_KV: { type: 'kv', id: 'OAUTH_KV' },
+					MCP_RATE_LIMITER: { type: 'rate-limit', namespace: '1001', simple: rateLimit },
+				},
+			},
+			dev: { outboundService: { type: 'fetcher', handler: outboundHandler } },
+		}, ...extraWorkers],
+	});
+}
+
+/** Parse JSON events emitted by the Worker's structured logger from Miniflare structured logs. */
+function parseStructuredEvents(logs) {
+	const events = [];
+	for (const entry of logs) {
+		const text = typeof entry === 'string' ? entry : typeof entry?.message === 'string' ? entry.message : '';
+		try {
+			const parsed = JSON.parse(text);
+			if (parsed && typeof parsed.event === 'string') events.push(parsed);
+		} catch {
+			// Ignore non-JSON runtime log lines.
+		}
+	}
+	return events;
+}
+
+/** Wait briefly for workerd's stdout/stderr structured-log pipe to flush a matching event. */
+async function waitForEvent(logs, predicate, timeoutMs = 2000) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		const match = parseStructuredEvents(logs).find(predicate);
+		if (match) return match;
+		await new Promise(resolve => setTimeout(resolve, 10));
+	}
+	return parseStructuredEvents(logs).find(predicate);
+}
+
+test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects, and authenticated forwarding in workerd', async t => {
 	const { privateKey, publicKey } = await generateKeyPair('RS256');
 	const jwk = { ...await exportJWK(publicKey), kid: 'test-key', alg: 'RS256' };
 	let googleNonce;
 	let googleChallenge;
 	let email = 'allowed@example.com';
+	let tokenMode = 'ok';
 	let sidecarCalls = 0;
-	const variables = { PUBLIC_URL, ALLOWED_GOOGLE_EMAIL: email, GOOGLE_OAUTH_CLIENT_ID: CLIENT_ID,
-		GOOGLE_OAUTH_CLIENT_SECRET: 'test-google-secret', JOPLIN_MCP_BEARER_TOKEN: 'test-sidecar-secret' };
-	const runtime = new Miniflare({ workers: [{
-		config: {
-			name: 'joplin-mcp', compatibilityDate: '2026-10-21', compatibilityFlags: ['nodejs_compat'],
-			manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents: readFileSync('dist/index.js', 'utf8') } } },
-			env: { ...Object.fromEntries(Object.entries(variables).map(([key, value]) => [key, { type: 'text', value }])),
-				// VPC Services require remote connectivity; only this test substitutes a local fetcher.
-				JOPLIN_MCP: { type: 'fetcher', async handler(request) {
-					const url = new URL(request.url);
-					assert.equal(url.href, 'http://localhost:41191/mcp');
-					assert.equal(request.headers.get('Authorization'), 'Bearer test-sidecar-secret');
-					assert.equal(request.headers.get('Mcp-Method'), 'tools/list');
-					assert.equal(request.headers.get('MCP-Protocol-Version'), '2026-07-28');
-					assert.equal(request.headers.has('Cookie'), false);
-					sidecarCalls += 1;
-					return Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } });
-				} },
-				OAUTH_KV: { type: 'kv', id: 'OAUTH_KV' }, MCP_RATE_LIMITER: { type: 'rate-limit', namespace: '1001', simple: { limit: 120, period: 60 } } },
+	const logs = [];
+
+	const runtime = createRuntime({
+		onStructuredLog: entry => logs.push(entry),
+		sidecarHandler: async request => {
+			const url = new URL(request.url);
+			assert.equal(url.href, 'http://localhost:41191/mcp');
+			assert.equal(request.headers.get('Authorization'), 'Bearer test-sidecar-secret');
+			assert.equal(request.headers.get('Mcp-Method'), 'tools/list');
+			assert.equal(request.headers.get('MCP-Protocol-Version'), '2026-07-28');
+			assert.equal(request.headers.has('Cookie'), false);
+			sidecarCalls += 1;
+			return Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } });
 		},
-		dev: { outboundService: { type: 'fetcher', async handler(request) {
+		outboundHandler: async request => {
 			const url = new URL(request.url);
 			if (url.href === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: [jwk] });
 			if (url.href === 'https://oauth2.googleapis.com/token') {
+				if (tokenMode === 'throw') throw new TypeError('simulated Google token network outage');
+				if (tokenMode === 'http_400') return Response.json({ error: 'invalid_grant' }, { status: 400 });
+				if (tokenMode === 'http_503') return new Response('unavailable', { status: 503 });
+				if (tokenMode === 'missing_id_token') return Response.json({ access_token: 'unused' });
+				if (tokenMode === 'invalid_id_token') return Response.json({ id_token: 'not-a-jwt' });
 				const form = new URLSearchParams(await request.text());
 				assert.equal(form.get('client_secret'), 'test-google-secret');
 				assert.equal(form.get('redirect_uri'), `${PUBLIC_URL}/oauth/google/callback`);
@@ -64,40 +130,139 @@ test('runs consent, Google OIDC, OAuth PKCE and authenticated forwarding in work
 				return Response.json({ id_token: idToken });
 			}
 			throw new Error(`Unexpected public HTTP request: ${url.href}`);
-		} } },
-	}] });
+		},
+	});
 	t.after(() => runtime.dispose());
+
 	const oauthKv = await runtime.getKVNamespace('OAUTH_KV');
 	const send = (path, init) => runtime.dispatchFetch(`${PUBLIC_URL}${path}`, { redirect: 'manual', ...init });
-	const metadata = await send('/.well-known/oauth-authorization-server');
-	assert.equal((await metadata.json()).issuer, PUBLIC_URL);
+
+	// Discovery metadata and 401 challenge advertise the required `mcp` scope.
+	const asMetadata = await (await send('/.well-known/oauth-authorization-server')).json();
+	assert.equal(asMetadata.issuer, PUBLIC_URL);
+	assert.deepEqual(asMetadata.scopes_supported, ['mcp']);
+	const prMetadata = await (await send('/.well-known/oauth-protected-resource/mcp')).json();
+	assert.equal(prMetadata.resource, `${PUBLIC_URL}/mcp`);
+	assert.equal(prMetadata.resource_name, 'Joplin MCP');
+	assert.deepEqual(prMetadata.scopes_supported, ['mcp']);
 	const unauthenticated = await send('/mcp', { method: 'POST', body: '{}' });
 	assert.equal(unauthenticated.status, 401);
 	assert.match(unauthenticated.headers.get('WWW-Authenticate'), /resource_metadata=/);
+	assert.match(unauthenticated.headers.get('WWW-Authenticate'), /scope="mcp"/);
 	assert.equal(sidecarCalls, 0);
-	const registered = await send('/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-		client_name: '<Example MCP client>', redirect_uris: ['https://client.example.test/callback'], token_endpoint_auth_method: 'none',
-		grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
-	}) });
+
+	// DCR client registration TTL aligns with 365-day refresh grants.
+	const registered = await send('/register', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			client_name: '<Example MCP client>',
+			redirect_uris: ['https://client.example.test/callback'],
+			token_endpoint_auth_method: 'none',
+			grant_types: ['authorization_code', 'refresh_token'],
+			response_types: ['code'],
+		}),
+	});
 	assert.equal(registered.status, 201, await registered.clone().text());
 	const client = await registered.json();
-	const verifier = 'a'.repeat(43);
-	const params = new URLSearchParams({ client_id: client.client_id, redirect_uri: 'https://client.example.test/callback',
-		response_type: 'code', state: 'original-mcp-state', scope: 'mcp', resource: `${PUBLIC_URL}/mcp`,
-		code_challenge: await challenge(verifier), code_challenge_method: 'S256' });
+	const storedClient = await oauthKv.get(`client:${client.client_id}`, { type: 'json' });
+	const regNow = Math.floor(Date.now() / 1000);
+	assert.ok(storedClient.registrationExpiresAt >= regNow + REFRESH_TOKEN_TTL_SECONDS - 5);
+	assert.ok(storedClient.registrationExpiresAt <= regNow + REFRESH_TOKEN_TTL_SECONDS + 5);
 
-	/** Begin a fresh browser-bound request, then approve its displayed client. */
-	async function approve() {
-		const page = await send(`/authorize?${params}`);
+	// Private-use OS URI scheme redirect (RFC 8252) and loopback warning copy on consent.
+	const nativeReg = await send('/register', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			client_name: 'Native MCP App',
+			redirect_uris: ['com.example.mcp:/oauth/callback', 'http://127.0.0.1:8787/callback'],
+			token_endpoint_auth_method: 'none',
+			grant_types: ['authorization_code', 'refresh_token'],
+			response_types: ['code'],
+		}),
+	});
+	assert.equal(nativeReg.status, 201, await nativeReg.clone().text());
+	const nativeClient = await nativeReg.json();
+	const verifier = 'a'.repeat(43);
+	const codeChallenge = await challenge(verifier);
+	const nativePage = await send(`/authorize?${new URLSearchParams({
+		client_id: nativeClient.client_id,
+		redirect_uri: 'com.example.mcp:/oauth/callback',
+		response_type: 'code',
+		state: 'native-state',
+		scope: 'mcp',
+		resource: `${PUBLIC_URL}/mcp`,
+		code_challenge: codeChallenge,
+		code_challenge_method: 'S256',
+	})}`);
+	assert.equal(nativePage.status, 200, await nativePage.clone().text());
+	assert.match(await nativePage.text(), /com\.example\.mcp:\/oauth\/callback/);
+	assert.equal(nativePage.headers.get('X-Content-Type-Options'), 'nosniff');
+	assert.equal(nativePage.headers.get('Referrer-Policy'), 'no-referrer');
+	assert.equal(nativePage.headers.get('Content-Security-Policy'), "default-src 'none'; form-action 'self'; frame-ancestors 'none'");
+
+	const loopbackPage = await send(`/authorize?${new URLSearchParams({
+		client_id: nativeClient.client_id,
+		redirect_uri: 'http://127.0.0.1:8787/callback',
+		response_type: 'code',
+		state: 'loopback-state',
+		resource: `${PUBLIC_URL}/mcp`,
+		code_challenge: codeChallenge,
+		code_challenge_method: 'S256',
+	})}`);
+	assert.equal(loopbackPage.status, 200, await loopbackPage.clone().text());
+	const loopbackHtml = await loopbackPage.text();
+	assert.match(loopbackHtml, /any process on this device could receive the callback/);
+	assert.match(loopbackHtml, /<p>Permissions: mcp<\/p>/);
+
+	// Spoofed/arbitrary scope is rejected with invalid_scope redirect.
+	const spoofedScope = await send(`/authorize?${new URLSearchParams({
+		client_id: client.client_id,
+		redirect_uri: 'https://client.example.test/callback',
+		response_type: 'code',
+		state: 'spoofed-scope-state',
+		scope: 'read_only',
+		resource: `${PUBLIC_URL}/mcp`,
+		code_challenge: codeChallenge,
+		code_challenge_method: 'S256',
+	})}`);
+	assert.equal(spoofedScope.status, 302);
+	const spoofedDest = new URL(spoofedScope.headers.get('Location'));
+	assert.equal(spoofedDest.origin, 'https://client.example.test');
+	assert.equal(spoofedDest.searchParams.get('error'), 'invalid_scope');
+	assert.equal(spoofedDest.searchParams.get('state'), 'spoofed-scope-state');
+	assert.equal(spoofedDest.searchParams.get('iss'), PUBLIC_URL);
+
+	// Authorize without scope param: consent still displays `mcp` and grants `['mcp']`.
+	const authParams = new URLSearchParams({
+		client_id: client.client_id,
+		redirect_uri: 'https://client.example.test/callback',
+		response_type: 'code',
+		state: 'original-mcp-state',
+		resource: `${PUBLIC_URL}/mcp`,
+		code_challenge: codeChallenge,
+		code_challenge_method: 'S256',
+	});
+
+	/** Begin a fresh browser-bound consent transaction. */
+	async function beginConsent() {
+		const page = await send(`/authorize?${authParams}`);
 		assert.equal(page.status, 200, await page.clone().text());
 		const html = await page.text();
 		assert.match(html, /&lt;Example MCP client&gt;/);
-		assert.match(page.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
+		assert.match(html, /<p>Permissions: mcp<\/p>/);
 		const handle = html.match(/name="handle" value="([^"]+)"/)[1];
+		return { handle, consentCookie: cookie(page, '__Host-oauth-consent-') };
+	}
+
+	/** Approve a fresh browser-bound consent transaction and return Google callback state + cookie. */
+	async function approve() {
+		const { handle, consentCookie } = await beginConsent();
 		const body = new URLSearchParams({ handle, decision: 'approve' });
 		const stolen = await send('/authorize', { method: 'POST', body });
 		assert.equal(stolen.status, 400);
-		const approved = await send('/authorize', { method: 'POST', body, headers: { Cookie: cookie(page, '__Host-oauth-consent-') } });
+		const approved = await send('/authorize', { method: 'POST', body, headers: { Cookie: consentCookie } });
 		assert.equal(approved.status, 302, await approved.clone().text());
 		const google = new URL(approved.headers.get('Location'));
 		assert.equal(google.origin, 'https://accounts.google.com');
@@ -107,6 +272,40 @@ test('runs consent, Google OIDC, OAuth PKCE and authenticated forwarding in work
 		return { state: google.searchParams.get('state'), cookie: cookie(approved, '__Host-oauth-upstream-') };
 	}
 
+	// Consent POST guards: non-form, missing handle, invalid decision, and explicit denial.
+	const nonFormConsent = await send('/authorize', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ handle: 'abc', decision: 'approve' }),
+	});
+	assert.equal(nonFormConsent.status, 415);
+
+	const missingHandle = await send('/authorize', {
+		method: 'POST',
+		body: new URLSearchParams({ decision: 'approve' }),
+	});
+	assert.equal(missingHandle.status, 400);
+
+	const denySession = await beginConsent();
+	const invalidDecision = await send('/authorize', {
+		method: 'POST',
+		body: new URLSearchParams({ handle: denySession.handle, decision: 'maybe' }),
+		headers: { Cookie: denySession.consentCookie },
+	});
+	assert.equal(invalidDecision.status, 400);
+
+	const deniedConsent = await send('/authorize', {
+		method: 'POST',
+		body: new URLSearchParams({ handle: denySession.handle, decision: 'deny' }),
+		headers: { Cookie: denySession.consentCookie },
+	});
+	assert.equal(deniedConsent.status, 302);
+	const deniedConsentDest = new URL(deniedConsent.headers.get('Location'));
+	assert.equal(deniedConsentDest.searchParams.get('error'), 'access_denied');
+	assert.equal(deniedConsentDest.searchParams.get('state'), 'original-mcp-state');
+	assert.equal(deniedConsentDest.searchParams.get('iss'), PUBLIC_URL);
+
+	// Full authorization, token exchange, 365-day sliding refresh, and MCP forwarding.
 	const upstream = await approve();
 	const callback = `/oauth/google/callback?${new URLSearchParams({ code: 'google-code', state: upstream.state })}`;
 	assert.equal((await send(callback)).status, 400);
@@ -118,30 +317,49 @@ test('runs consent, Google OIDC, OAuth PKCE and authenticated forwarding in work
 	assert.equal(destination.searchParams.get('iss'), PUBLIC_URL);
 	assert.ok(destination.searchParams.get('code'));
 	assert.equal((await send(callback, { headers: { Cookie: upstream.cookie } })).status, 400);
-	const token = await send('/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'authorization_code',
-		client_id: client.client_id, code: destination.searchParams.get('code'), code_verifier: verifier,
-		redirect_uri: 'https://client.example.test/callback', resource: `${PUBLIC_URL}/mcp` }) });
+
+	const token = await send('/token', {
+		method: 'POST',
+		body: new URLSearchParams({
+			grant_type: 'authorization_code',
+			client_id: client.client_id,
+			code: destination.searchParams.get('code'),
+			code_verifier: verifier,
+			redirect_uri: 'https://client.example.test/callback',
+			resource: `${PUBLIC_URL}/mcp`,
+		}),
+	});
 	assert.equal(token.status, 200, await token.clone().text());
 	const credentials = await token.json();
 	assert.ok(credentials.access_token);
 	assert.equal(credentials.expires_in, 60 * 60);
+	assert.equal(credentials.scope, 'mcp');
 	assert.ok(credentials.refresh_token);
 	const [userId, grantId] = credentials.refresh_token.split(':');
 	const grantKey = `grant:${userId}:${grantId}`;
 	const initialGrant = await oauthKv.get(grantKey, { type: 'json' });
+	assert.deepEqual(initialGrant.scope, ['mcp']);
 	const initialNow = Math.floor(Date.now() / 1000);
 	assert.ok(initialGrant.expiresAt >= initialNow + REFRESH_TOKEN_TTL_SECONDS - 2);
 	assert.ok(initialGrant.expiresAt <= initialNow + REFRESH_TOKEN_TTL_SECONDS);
 
-	// Model an existing unexpired grant from before the policy change; its next refresh should slide it forward.
+	// Model an existing unexpired grant from before the policy change; its next refresh slides it forward.
 	const oldGrantExpiry = Math.floor(Date.now() / 1000) + 30 * DAY_SECONDS;
 	await oauthKv.put(grantKey, JSON.stringify({ ...initialGrant, expiresAt: oldGrantExpiry }), { expirationTtl: 30 * DAY_SECONDS });
-	const refreshed = await send('/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token',
-		client_id: client.client_id, refresh_token: credentials.refresh_token, resource: `${PUBLIC_URL}/mcp` }) });
+	const refreshed = await send('/token', {
+		method: 'POST',
+		body: new URLSearchParams({
+			grant_type: 'refresh_token',
+			client_id: client.client_id,
+			refresh_token: credentials.refresh_token,
+			resource: `${PUBLIC_URL}/mcp`,
+		}),
+	});
 	assert.equal(refreshed.status, 200, await refreshed.clone().text());
 	const refreshedCredentials = await refreshed.json();
 	assert.ok(refreshedCredentials.access_token);
 	assert.equal(refreshedCredentials.expires_in, 60 * 60);
+	assert.equal(refreshedCredentials.scope, 'mcp');
 	assert.ok(refreshedCredentials.refresh_token);
 	assert.notEqual(refreshedCredentials.refresh_token, credentials.refresh_token);
 	const refreshedGrant = await oauthKv.get(grantKey, { type: 'json' });
@@ -150,13 +368,41 @@ test('runs consent, Google OIDC, OAuth PKCE and authenticated forwarding in work
 	assert.ok(refreshedGrant.expiresAt <= refreshedNow + REFRESH_TOKEN_TTL_SECONDS);
 	assert.ok(refreshedGrant.expiresAt > oldGrantExpiry);
 
-	const result = await send('/mcp', { method: 'POST', headers: { Authorization: `Bearer ${refreshedCredentials.access_token}`,
-		'Content-Type': 'application/json', 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list' },
-		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+	const result = await send('/mcp', {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${refreshedCredentials.access_token}`,
+			'Content-Type': 'application/json',
+			'MCP-Protocol-Version': '2026-07-28',
+			'Mcp-Method': 'tools/list',
+		},
+		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+	});
 	assert.equal(result.status, 200);
 	assert.deepEqual(await result.json(), { jsonrpc: '2.0', id: 1, result: { tools: [] } });
 	assert.equal(sidecarCalls, 1);
 
+	// Token lacking `mcp` scope receives 403 insufficient_scope with WWW-Authenticate challenge.
+	const tokenKeys = (await oauthKv.list({ prefix: `token:${userId}:${grantId}:` })).keys;
+	assert.ok(tokenKeys.length >= 1);
+	for (const key of tokenKeys) {
+		const record = await oauthKv.get(key.name, { type: 'json' });
+		await oauthKv.put(key.name, JSON.stringify({ ...record, scope: [], grant: { ...record.grant, scope: [] } }));
+	}
+	const insufficient = await send('/mcp', {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${refreshedCredentials.access_token}`,
+			'Content-Type': 'application/json',
+		},
+		body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+	});
+	assert.equal(insufficient.status, 403);
+	assert.match(insufficient.headers.get('WWW-Authenticate'), /error="insufficient_scope"/);
+	assert.match(insufficient.headers.get('WWW-Authenticate'), /scope="mcp"/);
+	assert.equal(sidecarCalls, 1);
+
+	// Disallowed Google account during callback.
 	email = 'someone-else@example.com';
 	const deniedUpstream = await approve();
 	const denied = await send(`/oauth/google/callback?${new URLSearchParams({ code: 'another-google-code', state: deniedUpstream.state })}`,
@@ -164,5 +410,312 @@ test('runs consent, Google OIDC, OAuth PKCE and authenticated forwarding in work
 	const deniedDestination = new URL(denied.headers.get('Location'));
 	assert.equal(deniedDestination.searchParams.get('error'), 'access_denied');
 	assert.equal(deniedDestination.searchParams.has('code'), false);
+
+	// Google callback failure paths.
+	email = 'allowed@example.com';
+	const errParamFlow = await approve();
+	const errParamResp = await send(`/oauth/google/callback?${new URLSearchParams({ error: 'access_denied', state: errParamFlow.state })}`,
+		{ headers: { Cookie: errParamFlow.cookie } });
+	assert.equal(errParamResp.status, 302);
+	assert.equal(new URL(errParamResp.headers.get('Location')).searchParams.get('error'), 'access_denied');
+
+	const missingCodeFlow = await approve();
+	const missingCodeResp = await send(`/oauth/google/callback?${new URLSearchParams({ state: missingCodeFlow.state })}`,
+		{ headers: { Cookie: missingCodeFlow.cookie } });
+	assert.equal(missingCodeResp.status, 400);
+
+	tokenMode = 'throw';
+	const throwFlow = await approve();
+	const throwResp = await send(`/oauth/google/callback?${new URLSearchParams({ code: 'c1', state: throwFlow.state })}`,
+		{ headers: { Cookie: throwFlow.cookie } });
+	assert.equal(throwResp.status, 502);
+
+	tokenMode = 'http_400';
+	const http400Flow = await approve();
+	const http400Resp = await send(`/oauth/google/callback?${new URLSearchParams({ code: 'c2', state: http400Flow.state })}`,
+		{ headers: { Cookie: http400Flow.cookie } });
+	assert.equal(http400Resp.status, 400);
+
+	tokenMode = 'http_503';
+	const http503Flow = await approve();
+	const http503Resp = await send(`/oauth/google/callback?${new URLSearchParams({ code: 'c3', state: http503Flow.state })}`,
+		{ headers: { Cookie: http503Flow.cookie } });
+	assert.equal(http503Resp.status, 502);
+
+	tokenMode = 'missing_id_token';
+	const missingIdFlow = await approve();
+	const missingIdResp = await send(`/oauth/google/callback?${new URLSearchParams({ code: 'c4', state: missingIdFlow.state })}`,
+		{ headers: { Cookie: missingIdFlow.cookie } });
+	assert.equal(missingIdResp.status, 302);
+	assert.equal(new URL(missingIdResp.headers.get('Location')).searchParams.get('error'), 'access_denied');
+
+	tokenMode = 'invalid_id_token';
+	const invalidIdFlow = await approve();
+	const invalidIdResp = await send(`/oauth/google/callback?${new URLSearchParams({ code: 'c5', state: invalidIdFlow.state })}`,
+		{ headers: { Cookie: invalidIdFlow.cookie } });
+	assert.equal(invalidIdResp.status, 302);
+	assert.equal(new URL(invalidIdResp.headers.get('Location')).searchParams.get('error'), 'access_denied');
+
+	assert.ok(await waitForEvent(logs, event => event.event === 'google_token_exchange_rejected' && event.status === 400));
+	assert.ok(await waitForEvent(logs, event => event.event === 'google_token_exchange_rejected' && event.status === 503));
 	assert.equal(sidecarCalls, 1);
+});
+
+test('enforces registration guards, canonical origin isolation, rate limits, and fail-closed config', async t => {
+	const runtime = createRuntime({ rateLimit: { limit: 2, period: 60 } });
+	t.after(() => runtime.dispose());
+
+	// Non-canonical origin requests to /register return 404 without consuming rate-limit quota.
+	for (let i = 0; i < 4; i += 1) {
+		const offOrigin = await runtime.dispatchFetch('https://other-host.example.com/register', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.10' },
+			body: JSON.stringify({ redirect_uris: ['https://client.example.test/callback'] }),
+		});
+		assert.equal(offOrigin.status, 404);
+	}
+
+	const browserOrigin = 'https://inspector.example.test';
+	const nonJson = await runtime.dispatchFetch(`${PUBLIC_URL}/register`, {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'text/plain',
+			Origin: browserOrigin,
+			'CF-Connecting-IP': '198.51.100.10',
+		},
+		body: 'not json',
+	});
+	assert.equal(nonJson.status, 415);
+	assert.equal(nonJson.headers.get('Cache-Control'), 'no-store');
+	assert.equal(nonJson.headers.get('X-Content-Type-Options'), 'nosniff');
+	assert.equal(nonJson.headers.get('Access-Control-Allow-Origin'), browserOrigin);
+	assert.equal(nonJson.headers.get('Vary'), 'Origin');
+
+	const tooLarge = await runtime.dispatchFetch(`${PUBLIC_URL}/register`, {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'application/json',
+			Origin: browserOrigin,
+			'CF-Connecting-IP': '198.51.100.10',
+		},
+		body: JSON.stringify({ client_name: 'x'.repeat(17_000), redirect_uris: ['https://client.example.test/callback'] }),
+	});
+	assert.equal(tooLarge.status, 413);
+	assert.equal(tooLarge.headers.get('Cache-Control'), 'no-store');
+	assert.equal(tooLarge.headers.get('X-Content-Type-Options'), 'nosniff');
+	assert.equal(tooLarge.headers.get('Access-Control-Allow-Origin'), browserOrigin);
+	assert.equal(tooLarge.headers.get('Vary'), 'Origin');
+
+	// Third canonical POST from the same IP hits the 2-per-period rate limit.
+	const rateLimited = await runtime.dispatchFetch(`${PUBLIC_URL}/register`, {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'application/json',
+			Origin: browserOrigin,
+			'CF-Connecting-IP': '198.51.100.10',
+		},
+		body: JSON.stringify({ redirect_uris: ['https://client.example.test/callback'] }),
+	});
+	assert.equal(rateLimited.status, 429);
+	assert.equal(rateLimited.headers.get('Retry-After'), '60');
+	assert.equal(rateLimited.headers.get('Cache-Control'), 'no-store');
+	assert.equal(rateLimited.headers.get('X-Content-Type-Options'), 'nosniff');
+	assert.equal(rateLimited.headers.get('Access-Control-Allow-Origin'), browserOrigin);
+	assert.equal(rateLimited.headers.get('Vary'), 'Origin');
+	assert.equal(rateLimited.headers.get('Access-Control-Expose-Headers'), 'Retry-After');
+
+	// Missing required secrets fail closed with 503.
+	const misconfigured = createRuntime({ variables: { JOPLIN_MCP_BEARER_TOKEN: '   ' } });
+	t.after(() => misconfigured.dispose());
+	const unavailable = await misconfigured.dispatchFetch(`${PUBLIC_URL}/.well-known/oauth-authorization-server`);
+	assert.equal(unavailable.status, 503);
+	assert.equal(unavailable.headers.get('Cache-Control'), 'no-store');
+	assert.equal(unavailable.headers.get('X-Content-Type-Options'), 'nosniff');
+});
+
+test('handles JWKS outages, per-request email revocation, upstream 401->502, and real workerd stack frames', async t => {
+	const { privateKey, publicKey } = await generateKeyPair('RS256');
+	const jwk = { ...await exportJWK(publicKey), kid: 'test-key', alg: 'RS256' };
+
+	// 1. Google JWKS outage returns 502 (not access_denied) and logs google_jwks_unavailable.
+	let jwksOutageNonce;
+	const jwksLogs = [];
+	const jwksOutageRuntime = createRuntime({
+		onStructuredLog: entry => jwksLogs.push(entry),
+		outboundHandler: async request => {
+			const url = new URL(request.url);
+			if (url.href === 'https://www.googleapis.com/oauth2/v3/certs') {
+				return new Response('jwks unavailable', { status: 503 });
+			}
+			if (url.href === 'https://oauth2.googleapis.com/token') {
+				const idToken = await new SignJWT({ email: 'allowed@example.com', email_verified: true, nonce: jwksOutageNonce })
+					.setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer('https://accounts.google.com')
+					.setAudience(CLIENT_ID).setSubject('test-google-subject').setExpirationTime('5m').sign(privateKey);
+				return Response.json({ id_token: idToken });
+			}
+			throw new Error(`Unexpected public HTTP request: ${url.href}`);
+		},
+	});
+	t.after(() => jwksOutageRuntime.dispose());
+	const sendJwks = (path, init) => jwksOutageRuntime.dispatchFetch(`${PUBLIC_URL}${path}`, { redirect: 'manual', ...init });
+	const jwksClient = await (await sendJwks('/register', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			redirect_uris: ['https://client.example.test/callback'],
+			token_endpoint_auth_method: 'none',
+			grant_types: ['authorization_code'],
+			response_types: ['code'],
+		}),
+	})).json();
+	const verifier = 'b'.repeat(43);
+	const consentPage = await sendJwks(`/authorize?${new URLSearchParams({
+		client_id: jwksClient.client_id,
+		redirect_uri: 'https://client.example.test/callback',
+		response_type: 'code',
+		state: 'jwks-state',
+		scope: 'mcp',
+		resource: `${PUBLIC_URL}/mcp`,
+		code_challenge: await challenge(verifier),
+		code_challenge_method: 'S256',
+	})}`);
+	const jwksHandle = (await consentPage.text()).match(/name="handle" value="([^"]+)"/)[1];
+	const approvedJwks = await sendJwks('/authorize', {
+		method: 'POST',
+		body: new URLSearchParams({ handle: jwksHandle, decision: 'approve' }),
+		headers: { Cookie: cookie(consentPage, '__Host-oauth-consent-') },
+	});
+	const googleJwksUrl = new URL(approvedJwks.headers.get('Location'));
+	jwksOutageNonce = googleJwksUrl.searchParams.get('nonce');
+	const jwksCallback = await sendJwks(`/oauth/google/callback?${new URLSearchParams({ code: 'jwks-code', state: googleJwksUrl.searchParams.get('state') })}`, {
+		headers: { Cookie: cookie(approvedJwks, '__Host-oauth-upstream-') },
+	});
+	assert.equal(jwksCallback.status, 502);
+	assert.ok(await waitForEvent(jwksLogs, event => event.event === 'google_jwks_unavailable'));
+
+	// 2. Real workerd JOPLIN_MCP transport failure logs non-empty sanitized stack frames; upstream 401 -> 502; per-request email revocation -> 403.
+	let nonce;
+	const forwardLogs = [];
+	const runtime = createRuntime({
+		onStructuredLog: entry => forwardLogs.push(entry),
+		// Bind a real workerd auxiliary worker so throwing rejects JOPLIN_MCP.fetch() in workerd instead of Miniflare's Node HTTP 500 bridge.
+		sidecarBinding: { type: 'worker', worker: 'joplin-sidecar' },
+		extraWorkers: [{
+			config: {
+				name: 'joplin-sidecar',
+				compatibilityDate: '2026-10-21',
+				manifest: {
+					mainModule: 'sidecar.js',
+					modules: {
+						'sidecar.js': {
+							type: 'esm',
+							contents: `export default {
+								async fetch(request) {
+									const body = await request.json();
+									if (body.mode === '401') return new Response('unauthorized sidecar', { status: 401 });
+									throw new Error('simulated vpc transport failure');
+								},
+							};`,
+						},
+					},
+				},
+			},
+		}],
+		outboundHandler: async request => {
+			const url = new URL(request.url);
+			if (url.href === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: [jwk] });
+			if (url.href === 'https://oauth2.googleapis.com/token') {
+				const idToken = await new SignJWT({ email: 'allowed@example.com', email_verified: true, nonce })
+					.setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer('https://accounts.google.com')
+					.setAudience(CLIENT_ID).setSubject('test-google-subject').setExpirationTime('5m').sign(privateKey);
+				return Response.json({ id_token: idToken });
+			}
+			throw new Error(`Unexpected public HTTP request: ${url.href}`);
+		},
+	});
+	t.after(() => runtime.dispose());
+	const send = (path, init) => runtime.dispatchFetch(`${PUBLIC_URL}${path}`, { redirect: 'manual', ...init });
+	const client = await (await send('/register', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			redirect_uris: ['https://client.example.test/callback'],
+			token_endpoint_auth_method: 'none',
+			grant_types: ['authorization_code'],
+			response_types: ['code'],
+		}),
+	})).json();
+	const page = await send(`/authorize?${new URLSearchParams({
+		client_id: client.client_id,
+		redirect_uri: 'https://client.example.test/callback',
+		response_type: 'code',
+		state: 'fwd-state',
+		scope: 'mcp',
+		resource: `${PUBLIC_URL}/mcp`,
+		code_challenge: await challenge(verifier),
+		code_challenge_method: 'S256',
+	})}`);
+	const handle = (await page.text()).match(/name="handle" value="([^"]+)"/)[1];
+	const approved = await send('/authorize', {
+		method: 'POST',
+		body: new URLSearchParams({ handle, decision: 'approve' }),
+		headers: { Cookie: cookie(page, '__Host-oauth-consent-') },
+	});
+	const googleUrl = new URL(approved.headers.get('Location'));
+	nonce = googleUrl.searchParams.get('nonce');
+	const signedIn = await send(`/oauth/google/callback?${new URLSearchParams({ code: 'fwd-code', state: googleUrl.searchParams.get('state') })}`, {
+		headers: { Cookie: cookie(approved, '__Host-oauth-upstream-') },
+	});
+	const authCode = new URL(signedIn.headers.get('Location')).searchParams.get('code');
+	const credentials = await (await send('/token', {
+		method: 'POST',
+		body: new URLSearchParams({
+			grant_type: 'authorization_code',
+			client_id: client.client_id,
+			code: authCode,
+			code_verifier: verifier,
+			redirect_uri: 'https://client.example.test/callback',
+			resource: `${PUBLIC_URL}/mcp`,
+		}),
+	})).json();
+
+	const upstream401 = await send('/mcp', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${credentials.access_token}`, 'Content-Type': 'application/json' },
+		body: JSON.stringify({ mode: '401' }),
+	});
+	assert.equal(upstream401.status, 502);
+	assert.deepEqual(await upstream401.json(), { error: 'upstream_unavailable' });
+
+	const transportFailure = await send('/mcp', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${credentials.access_token}`, 'Content-Type': 'application/json' },
+		body: JSON.stringify({ mode: 'throw' }),
+	});
+	assert.equal(transportFailure.status, 502);
+	assert.deepEqual(await transportFailure.json(), { error: 'upstream_unavailable' });
+
+	assert.ok(await waitForEvent(forwardLogs, event => event.event === 'mcp_forwarding_failure' && event.layer === 'upstream_http' && event.status === 401));
+	const transportEvent = await waitForEvent(forwardLogs, event => event.event === 'mcp_forwarding_failure' && event.layer === 'vpc_service_binding');
+	assert.ok(transportEvent, 'Expected vpc_service_binding failure log');
+	assert.ok(Array.isArray(transportEvent.error?.stack) && transportEvent.error.stack.length > 0, `Expected non-empty workerd stack frames, got: ${JSON.stringify(transportEvent)}`);
+	assert.equal(transportEvent.error?.message, undefined);
+
+	// Per-request ALLOWED_GOOGLE_EMAIL revocation rejects an already-issued token with 403.
+	const revokedRuntime = createRuntime({ variables: { ALLOWED_GOOGLE_EMAIL: 'someone-else@example.com' } });
+	t.after(() => revokedRuntime.dispose());
+	const sourceKv = await runtime.getKVNamespace('OAUTH_KV');
+	const targetKv = await revokedRuntime.getKVNamespace('OAUTH_KV');
+	for (const { name } of (await sourceKv.list()).keys) {
+		const value = await sourceKv.get(name);
+		if (value !== null) await targetKv.put(name, value);
+	}
+	const revoked = await revokedRuntime.dispatchFetch(`${PUBLIC_URL}/mcp`, {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${credentials.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	});
+	assert.equal(revoked.status, 403);
+	assert.equal(revoked.headers.get('Cache-Control'), 'no-store');
+	assert.equal(revoked.headers.get('X-Content-Type-Options'), 'nosniff');
 });

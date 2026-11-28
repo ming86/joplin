@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT, type JWK, type JWTPayload } from 'jose';
-import { isAllowedGoogleIdentity, verifyGoogleIdToken } from '../src/google-oidc.js';
+import { GoogleJwksError, isAllowedGoogleIdentity, verifyGoogleIdToken } from '../src/google-oidc.js';
 
 const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 const GOOGLE_CLIENT_ID = 'local-test-client.apps.googleusercontent.com';
@@ -19,12 +19,6 @@ test('verifies Google ID tokens and gates on the exact verified email', async t 
 	const jwk = await exportJWK(publicKey);
 	const jwks = {
 		keys: [{ ...jwk, kid: KEY_ID, alg: 'RS256', use: 'sig' } as JWK],
-	};
-	let jwksRequests = 0;
-	globalThis.fetch = async input => {
-		assert.equal(String(input), GOOGLE_JWKS_URL);
-		jwksRequests += 1;
-		return Response.json(jwks);
 	};
 
 	const now = Math.floor(Date.now() / 1000);
@@ -50,6 +44,22 @@ test('verifies Google ID tokens and gates on the exact verified email', async t 
 		expectedNonce,
 	});
 
+	await t.test('surfaces Google JWKS transport and HTTP outages as GoogleJwksError', async () => {
+		const token = await createToken();
+		globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+		await assert.rejects(verify(token), GoogleJwksError);
+
+		globalThis.fetch = async () => new Response('upstream error', { status: 503 });
+		await assert.rejects(verify(token), GoogleJwksError);
+	});
+
+	let jwksRequests = 0;
+	globalThis.fetch = async input => {
+		assert.equal(String(input), GOOGLE_JWKS_URL);
+		jwksRequests += 1;
+		return Response.json(jwks);
+	};
+
 	await t.test('accepts a correctly signed token and preserves the stable subject', async () => {
 		const identity = await verify(await createToken());
 
@@ -67,18 +77,27 @@ test('verifies Google ID tokens and gates on the exact verified email', async t 
 		assert.equal(identity.sub, 'stable-google-subject');
 	});
 
-	await t.test('matches the allowed Google email without case sensitivity', async () => {
-		const identity = await verify(await createToken({ ...validClaims, email: 'ALLOWED@EXAMPLE.COM' }));
-		assert.equal(isAllowedGoogleIdentity(identity, ALLOWED_EMAIL), true);
+	await t.test('matches the allowed Google email without case sensitivity and trims whitespace', async () => {
+		const identity = await verify(await createToken({ ...validClaims, email: '  ALLOWED@EXAMPLE.COM  ' }));
+		assert.equal(isAllowedGoogleIdentity(identity, `  ${ALLOWED_EMAIL}  `), true);
+		assert.equal(isAllowedGoogleIdentity(identity, ''), false);
+		assert.equal(isAllowedGoogleIdentity(identity, '   '), false);
+		assert.equal(isAllowedGoogleIdentity({ sub: 'sub', email: '   ', name: '' }, '   '), false);
 	});
 
-	await t.test('rejects an invalid signature', async () => {
+	await t.test('rejects an invalid signature without treating it as a JWKS outage', async () => {
 		const otherKey = await generateKeyPair('RS256', { modulusLength: 2048 });
-		await assert.rejects(verify(await createToken(validClaims, otherKey.privateKey)));
+		await assert.rejects(
+			verify(await createToken(validClaims, otherKey.privateKey)),
+			error => !(error instanceof GoogleJwksError),
+		);
 	});
 
 	await t.test('rejects the wrong audience', async () => {
-		await assert.rejects(verify(await createToken({ ...validClaims, aud: 'another-client' })));
+		await assert.rejects(
+			verify(await createToken({ ...validClaims, aud: 'another-client' })),
+			error => !(error instanceof GoogleJwksError),
+		);
 	});
 
 	await t.test('rejects an untrusted issuer', async () => {

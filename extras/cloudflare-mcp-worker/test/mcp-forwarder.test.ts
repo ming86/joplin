@@ -61,7 +61,7 @@ afterEach(() => {
 	sidecarFetch = async () => { throw new Error('Unexpected sidecar request'); };
 });
 
-test('forwards authenticated MCP requests without using the registration rate limiter', async () => {
+test('forwards authenticated MCP requests without using the registration rate limiter or forwarding inert session headers', async () => {
 	let fetchTarget: URL | undefined;
 	let fetchInit: RequestInit | undefined;
 	let limiterCalls = 0;
@@ -89,6 +89,7 @@ test('forwards authenticated MCP requests without using the registration rate li
 				'Content-Type': 'application/json',
 				'MCP-Protocol-Version': '2026-07-28',
 				'Mcp-Session-Id': 'sidecar-session',
+				'Mcp-Session-Terminated': 'true',
 				Allow: 'POST',
 				'Retry-After': '15',
 				'WWW-Authenticate': 'Bearer realm="private-sidecar"',
@@ -128,7 +129,8 @@ test('forwards authenticated MCP requests without using the registration rate li
 	assert.equal(await response.text(), '{"jsonrpc":"2.0","id":1,"result":{}}');
 	assert.equal(response.headers.get('content-type'), 'application/json');
 	assert.equal(response.headers.get('mcp-protocol-version'), '2026-07-28');
-	assert.equal(response.headers.get('mcp-session-id'), 'sidecar-session');
+	assert.equal(response.headers.get('mcp-session-id'), null);
+	assert.equal(response.headers.get('mcp-session-terminated'), null);
 	assert.equal(response.headers.get('allow'), 'POST');
 	assert.equal(response.headers.get('retry-after'), '15');
 	assert.equal(response.headers.get('www-authenticate'), null);
@@ -151,7 +153,7 @@ test('rejects other paths and methods without contacting the sidecar', async () 
 	assert.equal(calls, 0);
 });
 
-test('logs safe sidecar cause metadata without error headlines and does not retry or change the 502 response', async () => {
+test('logs safe Node and workerd stack frames without error headlines and does not retry or change the 502 response', async () => {
 	let calls = 0;
 	sidecarFetch = async () => {
 		calls += 1;
@@ -162,9 +164,19 @@ test('logs safe sidecar cause metadata without error headlines and does not retr
 		});
 		const wrapper = new Error('upstream rejected PRIVATE_ERROR_HEADLINE');
 		Object.defineProperty(wrapper, 'cause', { value: cause });
-		const error = new TypeError('fetch failed');
+		const error = new TypeError('Network connection lost.');
 		Object.defineProperty(error, 'cause', { value: wrapper });
-		error.stack = 'TypeError: fetch failed PRIVATE_STACK_HEADLINE\n    at mcpForwarder (file:///safe/forwarder.js?token=private-query:10:2)\n    at call (file:///safe/forwarder.js:11:3)';
+		error.stack = [
+			'TypeError: Network connection lost. PRIVATE_STACK_HEADLINE',
+			'    at mcpForwarder (file:///safe/forwarder.js?token=private-query:10:2)',
+			'    at call (file:///safe/forwarder.js:11:3)',
+			'    at async mcpForwarder (index.js:142:20)',
+			'    at index.js:210:5',
+			'    at Fetcher.fetch (cloudflare-internal:fetcher:10:5)',
+			'    at leak (user@secret.js:1:1)',
+			'    at leakHash (index.js#secret:1:1)',
+			'    at leakUrl (https://evil.example/bundle.js:1:1)',
+		].join('\n');
 		throw error;
 	};
 
@@ -199,19 +211,25 @@ test('logs safe sidecar cause metadata without error headlines and does not retr
 	assert.equal(log.layer, 'vpc_service_binding');
 	assert.equal(typeof log.elapsed_ms, 'number');
 	assert.equal(log.error.name, 'TypeError');
-	assert.equal(log.error.message, 'fetch failed');
-	assert.deepEqual(log.error.stack, ['file:///safe/forwarder.js:11:3']);
+	assert.equal(log.error.message, 'Network connection lost.');
+	assert.deepEqual(log.error.stack, [
+		'file:///safe/forwarder.js:11:3',
+		'index.js:142:20',
+		'index.js:210:5',
+		'cloudflare-internal:fetcher:10:5',
+	]);
 	assert.equal(log.error.cause.message, undefined);
 	assert.equal(log.error.cause.cause.code, 'ECONNREFUSED');
 	assert.equal(log.error.cause.cause.errno, -111);
 	assert.equal(log.error.cause.cause.syscall, 'connect');
 	assert.equal(log.error.cause.cause.message, undefined);
-	assert.doesNotMatch(JSON.stringify(log), /PRIVATE_NOTE_TEXT|PRIVATE_ERROR_HEADLINE|PRIVATE_STACK_HEADLINE|private-query|private-request-note-body|private-route/);
+	assert.doesNotMatch(JSON.stringify(log), /PRIVATE_NOTE_TEXT|PRIVATE_ERROR_HEADLINE|PRIVATE_STACK_HEADLINE|private-query|private-request-note-body|private-route|user@secret|leakHash|evil\.example/);
 });
 
-test('logs upstream auth and server statuses without logging ordinary client rejections', async () => {
+test('translates upstream 401 to 502 while forwarding 403/5xx/4xx and logging auth and server errors', async () => {
 	const upstreamResponses = [
 		new Response('private authentication response', { status: 401 }),
+		new Response('{"error":"origin_not_allowed"}', { status: 403, headers: { 'Content-Type': 'application/json' } }),
 		new Response('private server response', { status: 503 }),
 		new Response('private client response', { status: 400 }),
 	];
@@ -221,17 +239,21 @@ test('logs upstream auth and server statuses without logging ordinary client rej
 		mcpForwarder(makeRequest(), makeEnv()),
 		mcpForwarder(makeRequest(), makeEnv()),
 		mcpForwarder(makeRequest(), makeEnv()),
+		mcpForwarder(makeRequest(), makeEnv()),
 	]));
 
-	assert.deepEqual(responses.map(response => response.status), [401, 503, 400]);
+	assert.deepEqual(responses.map(response => response.status), [502, 403, 503, 400]);
 	assert.deepEqual(await Promise.all(responses.map(response => response.text())), [
-		'private authentication response',
+		'{"error":"upstream_unavailable"}',
+		'{"error":"origin_not_allowed"}',
 		'private server response',
 		'private client response',
 	]);
-	assert.equal(logs.length, 2);
+	assert.equal(responses[0]!.headers.get('cache-control'), 'no-store');
+	assert.equal(responses[0]!.headers.get('x-content-type-options'), 'nosniff');
+	assert.equal(logs.length, 3);
 	const entries = logs.map(log => JSON.parse(log) as { operation: string; layer: string; elapsed_ms: number; status: number });
-	assert.deepEqual(entries.map(entry => entry.status), [401, 503]);
+	assert.deepEqual(entries.map(entry => entry.status), [401, 403, 503]);
 	for (const entry of entries) {
 		assert.equal(entry.operation, 'forward_mcp');
 		assert.equal(entry.layer, 'upstream_http');
