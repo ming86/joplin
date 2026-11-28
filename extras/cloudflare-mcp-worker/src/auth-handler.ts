@@ -1,7 +1,13 @@
 import { AuthorizationError, authorizationErrorRedirect, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import type { Env } from './env';
-import { isAllowedGoogleIdentity, verifyGoogleIdToken } from './google-oidc';
+import { GoogleJwksError, isAllowedGoogleIdentity, verifyGoogleIdToken } from './google-oidc';
 import { log } from './logger';
+
+/** Single OAuth scope supported and granted by this proxy. */
+export const MCP_SCOPE = 'mcp';
+
+/** Maximum wait for Google's authorization-code token exchange. */
+const GOOGLE_TOKEN_TIMEOUT_MS = 10_000;
 
 /** Private upstream data encrypted by the provider and bound to this browser. */
 interface GoogleTransaction {
@@ -18,11 +24,10 @@ function escapeHtml(value: string): string {
 
 /** Show the client and destination before allowing it to start Google sign-in. */
 function consentPage(details: ConsentDescription, handle: string): string {
-	const scopes = details.scope.length ? details.scope.map(escapeHtml).join(', ') : 'Joplin MCP access';
 	return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect to Joplin</title><body><main>
 <h1>Connect to Joplin</h1><p><strong>${escapeHtml(details.clientName)}</strong> is requesting access to your Joplin MCP tools.</p>
 ${details.clientDomain ? `<p>Client domain: ${escapeHtml(details.clientDomain)}</p>` : ''}
-<p>Permissions: ${scopes}</p><p>Return destination: <strong>${escapeHtml(details.redirectHost)}</strong>${details.redirectIsLoopback ? ' (an app on this device)' : ''}</p>
+<p>Permissions: ${MCP_SCOPE}</p><p>Return destination: <strong>${escapeHtml(details.redirectHost)}</strong>${details.redirectIsLoopback ? ' (a local app on this device; any process on this device could receive the callback)' : ''}</p>
 <p>Continue only if you started this connection and trust this client. You will sign in with Google next.</p>
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escapeHtml(handle)}"><button name="decision" value="approve">Continue with Google</button> <button name="decision" value="deny">Cancel</button></form>
 </main></body></html>`;
@@ -57,15 +62,30 @@ async function authorize(request: Request, env: Env): Promise<Response> {
 		if (error instanceof AuthorizationError && error.redirectTo) return redirect(error.redirectTo, new Headers());
 		throw error;
 	}
+	if (authRequest.scope.some(scope => scope !== MCP_SCOPE)) {
+		return redirect(authorizationErrorRedirect(authRequest, 'invalid_scope', 'Only the mcp scope is supported.'), new Headers());
+	}
 	const details = await env.OAUTH_PROVIDER.describeConsent(authRequest);
 	const consent = await env.OAUTH_PROVIDER.beginConsent(authRequest);
 	consent.headers.set('Content-Type', 'text/html; charset=utf-8');
+	consent.headers.set('Content-Security-Policy', "default-src 'none'; form-action 'self'; frame-ancestors 'none'");
+	consent.headers.set('Referrer-Policy', 'no-referrer');
+	consent.headers.set('X-Content-Type-Options', 'nosniff');
 	return new Response(consentPage(details, consent.handle), { headers: consent.headers });
 }
 
 /** Consume the browser-bound consent before starting a Google authorization. */
 async function submitConsent(request: Request, env: Env): Promise<Response> {
-	const form = await request.formData();
+	const contentType = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+	if (contentType !== 'application/x-www-form-urlencoded' && contentType !== 'multipart/form-data') {
+		return failure(415, 'Form submission required.');
+	}
+	let form: FormData;
+	try {
+		form = await request.formData();
+	} catch {
+		return failure(400, 'Invalid consent request.');
+	}
 	const handle = form.get('handle');
 	if (typeof handle !== 'string') return failure(400, 'Invalid consent request.');
 	if (form.get('decision') === 'deny') {
@@ -73,7 +93,7 @@ async function submitConsent(request: Request, env: Env): Promise<Response> {
 		return new Response(null, { status: 302, headers: denied.headers });
 	}
 	if (form.get('decision') !== 'approve') return failure(400, 'Invalid consent decision.');
-	const approved = await env.OAUTH_PROVIDER.approveConsent(request, handle);
+	const approved = await env.OAUTH_PROVIDER.approveConsent(request, handle, { scope: [MCP_SCOPE] });
 	const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
 	const nonce = base64url(crypto.getRandomValues(new Uint8Array(32)));
 	const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
@@ -104,23 +124,43 @@ async function googleCallback(request: Request, env: Env): Promise<Response> {
 		tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-			body: new URLSearchParams({ client_id: env.GOOGLE_OAUTH_CLIENT_ID, client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET,
-				code, code_verifier: resumed.data.verifier, grant_type: 'authorization_code', redirect_uri: `${env.PUBLIC_URL}/oauth/google/callback` }),
+			body: new URLSearchParams({
+				client_id: env.GOOGLE_OAUTH_CLIENT_ID,
+				client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET,
+				code,
+				code_verifier: resumed.data.verifier,
+				grant_type: 'authorization_code',
+				redirect_uri: `${env.PUBLIC_URL}/oauth/google/callback`,
+			}),
 			redirect: 'manual',
+			signal: AbortSignal.timeout(GOOGLE_TOKEN_TIMEOUT_MS),
 		});
 	} catch {
 		log.error('google_token_exchange_failed');
 		return failure(502, 'Google sign-in is unavailable. Start the connection again.', resumed.headers);
 	}
 	if (!tokenResponse.ok) {
+		await tokenResponse.body?.cancel();
+		log.warn('google_token_exchange_rejected', { status: tokenResponse.status });
 		return failure(tokenResponse.status >= 500 ? 502 : 400, 'Google sign-in failed. Start the connection again.', resumed.headers);
 	}
-	let identity;
+	let idToken: string;
 	try {
 		const tokens = await tokenResponse.json() as { id_token?: unknown };
 		if (typeof tokens.id_token !== 'string') throw new Error('Missing ID token');
-		identity = await verifyGoogleIdToken({ idToken: tokens.id_token, clientId: env.GOOGLE_OAUTH_CLIENT_ID, expectedNonce: resumed.data.nonce });
+		idToken = tokens.id_token;
 	} catch {
+		log.warn('google_identity_rejected');
+		return redirect(authorizationErrorRedirect(resumed.request, 'access_denied'), resumed.headers);
+	}
+	let identity;
+	try {
+		identity = await verifyGoogleIdToken({ idToken, clientId: env.GOOGLE_OAUTH_CLIENT_ID, expectedNonce: resumed.data.nonce });
+	} catch (error) {
+		if (error instanceof GoogleJwksError) {
+			log.error('google_jwks_unavailable');
+			return failure(502, 'Google sign-in verification is temporarily unavailable. Start the connection again.', resumed.headers);
+		}
 		log.warn('google_identity_rejected');
 		return redirect(authorizationErrorRedirect(resumed.request, 'access_denied'), resumed.headers);
 	}
@@ -128,8 +168,13 @@ async function googleCallback(request: Request, env: Env): Promise<Response> {
 		log.warn('google_account_rejected');
 		return redirect(authorizationErrorRedirect(resumed.request, 'access_denied'), resumed.headers);
 	}
-	const completed = await env.OAUTH_PROVIDER.completeAuthorization({ request: resumed.request, userId: identity.sub,
-		metadata: { name: identity.name }, scope: resumed.request.scope, props: identity });
+	const completed = await env.OAUTH_PROVIDER.completeAuthorization({
+		request: resumed.request,
+		userId: identity.sub,
+		metadata: { name: identity.name },
+		scope: resumed.request.scope,
+		props: identity,
+	});
 	return redirect(completed.redirectTo, resumed.headers);
 }
 

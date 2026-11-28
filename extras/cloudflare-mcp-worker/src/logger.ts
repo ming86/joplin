@@ -1,26 +1,32 @@
-/** Non-sensitive request attributes accepted by the proxy's structured logger. */
+/** Non-sensitive structured fields accepted by the proxy's logger. */
 export interface LogFields {
 	/** HTTP response status. */
 	status?: number;
-	/** HTTP request method. */
-	method?: string;
-	/** Fixed route name, without query parameters. */
-	path?: string;
-	/** Random request correlation identifier. */
-	cid?: string;
+	/** Public OAuth error code. */
+	code?: string;
+	/** Stable OAuth provider subsystem category. */
+	category?: string;
+	/** Stable OAuth provider failure reason slug. */
+	reason?: string;
+	/** Fixed forwarding operation name. */
+	operation?: 'forward_mcp';
+	/** Failed forwarding layer. */
+	layer?: 'vpc_service_binding' | 'upstream_http';
+	/** Elapsed duration in milliseconds. */
+	elapsed_ms?: number;
+	/** Bounded, sanitized error metadata. */
+	error?: Record<string, unknown>;
 }
 
-/** Write a fixed event name and selected request attributes without request payloads. */
-function emit(level: 'info' | 'warn' | 'error', event: string, fields: LogFields): void {
+/** Write a fixed event name and selected non-sensitive fields without request payloads. */
+function emit(level: 'warn' | 'error', event: string, fields: LogFields): void {
 	console[level](JSON.stringify({ event, ...fields }));
 }
 
-/** Small structured logger; callers must use fixed event and route names. */
+/** Small structured logger; callers must use fixed event names and sanitized fields. */
 export const log = {
-	/** Record an expected operation or result. */
-	info: (event: string, fields: LogFields = {}): void => emit('info', event, fields),
-	/** Record a rejected request without including thrown errors. */
+	/** Record a rejected request without including raw thrown errors or secrets. */
 	warn: (event: string, fields: LogFields = {}): void => emit('warn', event, fields),
-	/** Record an internal failure without including thrown errors. */
+	/** Record an internal or upstream failure with bounded diagnostics only. */
 	error: (event: string, fields: LogFields = {}): void => emit('error', event, fields),
 };

@@ -1,5 +1,5 @@
-import OAuthProvider from '@cloudflare/workers-oauth-provider';
-import { authHandler } from './auth-handler';
+import OAuthProvider, { insufficientScope, type OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
+import { authHandler, MCP_SCOPE } from './auth-handler';
 import type { Bindings, Env } from './env';
 import { isAllowedGoogleIdentity, type GoogleIdentity } from './google-oidc';
 import { log } from './logger';
@@ -17,13 +17,48 @@ const REFRESH_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60;
 /** Successful refreshes slide the grant's inactivity expiry by the same 365 days. */
 const REFRESH_TOKEN_IDLE_TTL_SECONDS = REFRESH_TOKEN_TTL_SECONDS;
 
+/** Return a plain-text error response with consistent non-cacheable security headers. */
+function plainError(status: number, message: string, extraHeaders?: HeadersInit): Response {
+	const headers = new Headers(extraHeaders);
+	headers.set('Cache-Control', 'no-store');
+	headers.set('Content-Type', 'text/plain; charset=utf-8');
+	headers.set('X-Content-Type-Options', 'nosniff');
+	return new Response(message, { status, headers });
+}
+
+/** Return a guarded `/register` rejection with CORS headers matching browser clients. */
+function registrationError(request: Request, status: number, message: string, extraHeaders?: HeadersInit): Response {
+	const headers = new Headers(extraHeaders);
+	const requestOrigin = request.headers.get('Origin');
+	if (requestOrigin) {
+		headers.set('Access-Control-Allow-Origin', requestOrigin);
+		headers.set('Vary', 'Origin');
+		if (status === 429) headers.set('Access-Control-Expose-Headers', 'Retry-After');
+	}
+	return plainError(status, message, headers);
+}
+
+/** Validate required Worker origin and secret bindings so misconfigurations fail closed. */
+function validateConfig(env: Bindings): URL {
+	const origin = new URL(env.PUBLIC_URL);
+	if (origin.protocol !== 'https:' || origin.origin !== env.PUBLIC_URL) {
+		throw new Error('PUBLIC_URL must be a canonical HTTPS origin');
+	}
+	for (const key of ['ALLOWED_GOOGLE_EMAIL', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'JOPLIN_MCP_BEARER_TOKEN'] as const) {
+		if (typeof env[key] !== 'string' || env[key].trim().length === 0) {
+			throw new Error(`Missing required binding: ${key}`);
+		}
+	}
+	return origin;
+}
+
 /** Read a registration body with a fixed bound before handing it to the provider. */
 async function guardedRegistration(request: Request, env: Bindings): Promise<Request | Response> {
 	if (request.method !== 'POST') return request;
 	const limited = await env.MCP_RATE_LIMITER.limit({ key: `register:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}` });
-	if (!limited.success) return new Response('Too many registrations.', { status: 429, headers: { 'Retry-After': '60' } });
+	if (!limited.success) return registrationError(request, 429, 'Too many registrations.', { 'Retry-After': '60' });
 	if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-		return new Response('JSON registration required.', { status: 415 });
+		return registrationError(request, 415, 'JSON registration required.');
 	}
 	const reader = request.body?.getReader();
 	const chunks: Uint8Array[] = [];
@@ -35,7 +70,7 @@ async function guardedRegistration(request: Request, env: Bindings): Promise<Req
 			length += value.byteLength;
 			if (length > MAX_REGISTRATION_BYTES) {
 				await reader.cancel();
-				return new Response('Registration too large.', { status: 413 });
+				return registrationError(request, 413, 'Registration too large.');
 			}
 			chunks.push(value);
 		}
@@ -48,16 +83,17 @@ async function guardedRegistration(request: Request, env: Bindings): Promise<Req
 
 /** Build provider routes and metadata from the configured canonical public origin. */
 function createProvider(env: Bindings): OAuthProvider<Env> {
-	const origin = new URL(env.PUBLIC_URL);
-	if (origin.protocol !== 'https:' || origin.origin !== env.PUBLIC_URL) throw new Error('PUBLIC_URL must be a canonical HTTPS origin');
 	return new OAuthProvider<Env>({
 		apiRoute: `${env.PUBLIC_URL}/mcp`,
 		apiHandler: {
 			async fetch(request, bindings, ctx) {
 				const identity = ctx.props as GoogleIdentity | undefined;
 				if (!identity || typeof identity.email !== 'string' || !isAllowedGoogleIdentity(identity, bindings.ALLOWED_GOOGLE_EMAIL)) {
-					return new Response('Access denied.', { status: 403 });
+					return plainError(403, 'Access denied.');
 				}
+				const auth = (ctx as OAuthResourceContext<GoogleIdentity>).auth;
+				if (!auth) return plainError(403, 'Access denied.');
+				if (!auth.scope.includes(MCP_SCOPE)) return insufficientScope(auth, [MCP_SCOPE]);
 				return mcpForwarder(request, bindings);
 			},
 		},
@@ -66,12 +102,22 @@ function createProvider(env: Bindings): OAuthProvider<Env> {
 		tokenEndpoint: `${env.PUBLIC_URL}/token`,
 		clientRegistrationEndpoint: `${env.PUBLIC_URL}/register`,
 		resourceMetadata: { resource: `${env.PUBLIC_URL}/mcp`, authorization_servers: [env.PUBLIC_URL], resource_name: 'Joplin MCP' },
-		scopesSupported: ['mcp'],
+		scopesSupported: [MCP_SCOPE],
+		requiredScopes: [MCP_SCOPE],
+		allowPrivateUseRedirectUris: true,
 		accessTokenTTL: ACCESS_TOKEN_TTL_SECONDS,
 		refreshTokenTTL: REFRESH_TOKEN_TTL_SECONDS,
 		refreshTokenIdleTTL: REFRESH_TOKEN_IDLE_TTL_SECONDS,
+		clientRegistrationTTL: REFRESH_TOKEN_TTL_SECONDS,
 		// Avoid the library's default diagnostic messages, which may contain client data.
-		onError: ({ status }) => { log.warn('oauth_request_rejected', { status }); },
+		onError: ({ status, code, internal }) => {
+			log.warn('oauth_request_rejected', {
+				status,
+				code,
+				category: internal.category,
+				reason: internal.reason,
+			});
+		},
 	});
 }
 
@@ -79,7 +125,10 @@ function createProvider(env: Bindings): OAuthProvider<Env> {
 export default {
 	async fetch(request: Request, env: Bindings, ctx: ExecutionContext): Promise<Response> {
 		try {
-			if (new URL(request.url).pathname === '/register') {
+			const origin = validateConfig(env);
+			const requestUrl = new URL(request.url);
+			if (requestUrl.pathname === '/register') {
+				if (requestUrl.origin !== origin.origin) return plainError(404, 'Not found.');
 				const guarded = await guardedRegistration(request, env);
 				if (guarded instanceof Response) return guarded;
 				request = guarded;
@@ -88,7 +137,7 @@ export default {
 			return await createProvider(env).fetch(request, { ...env } as Env, ctx);
 		} catch {
 			log.error('worker_request_failed');
-			return new Response('Service unavailable.', { status: 503, headers: { 'Cache-Control': 'no-store' } });
+			return plainError(503, 'Service unavailable.');
 		}
 	},
 };

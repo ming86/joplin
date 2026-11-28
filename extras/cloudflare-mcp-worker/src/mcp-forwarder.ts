@@ -1,4 +1,5 @@
 import type { Env } from './env';
+import { log } from './logger';
 
 /** Absolute request URL; the VPC Service fixes the actual localhost host and port. */
 const MCP_ENDPOINT = 'http://localhost:41191/mcp';
@@ -14,15 +15,13 @@ const REQUEST_HEADERS = [
 	'origin',
 ] as const;
 
-/** Sidecar response headers that describe its body or MCP transport behavior. */
+/** Sidecar response headers that describe its body or stateless MCP transport behavior. */
 const RESPONSE_HEADERS = [
 	'allow',
 	'content-encoding',
 	'content-length',
 	'content-type',
 	'mcp-protocol-version',
-	'mcp-session-id',
-	'mcp-session-terminated',
 	'retry-after',
 ] as const;
 
@@ -66,16 +65,20 @@ const SAFE_RUNTIME_MESSAGES = new Set([
 	'This operation was aborted',
 	'The operation was aborted due to timeout',
 	'The operation was aborted',
+	'Network connection lost.',
+	'The connection was reset.',
+	'Subrequest failed.',
+	'internal error',
 ]);
 
-/** Extract stack locations while dropping headlines, query strings, and arbitrary stack text. */
+/** Extract Node and workerd stack locations while dropping headlines, query strings, and arbitrary text. */
 function stackFrames(stack: unknown): string[] {
 	if (typeof stack !== 'string') return [];
 	return stack.split('\n').slice(1).flatMap(line => {
 		if (!/^\s+at /.test(line)) return [];
-		const match = line.match(/(?:\(|\s)((?:file:\/\/\/|node:|\/)[^\s()]+:\d+:\d+\)?)$/);
+		const match = line.match(/(?:\(|\s)((?:(?:file:\/\/\/|node:|cloudflare-internal:|\/)[^\s()]+|[A-Za-z0-9._/-]+\.(?:[cm]?js|ts)):\d+:\d+)\)?$/);
 		if (!match) return [];
-		const location = match[1].replace(/\)$/, '');
+		const location = match[1];
 		return /[?#@]/.test(location) ? [] : [location];
 	}).slice(0, 8);
 }
@@ -88,14 +91,14 @@ function logForwardingFailure(input: {
 	status?: number;
 	error?: unknown;
 }): void {
-	console.error(JSON.stringify({
-		event: 'mcp_forwarding_failure',
+	const errorDetails = input.error === undefined ? undefined : safeErrorDetails(input.error);
+	log.error('mcp_forwarding_failure', {
 		operation: input.operation,
 		layer: input.layer,
 		elapsed_ms: Date.now() - input.startedAt,
 		...(input.status === undefined ? {} : { status: input.status }),
-		...(input.error === undefined ? {} : { error: safeErrorDetails(input.error) }),
-	}));
+		...(errorDetails === undefined ? {} : { error: errorDetails }),
+	});
 }
 
 /** Return a JSON error with the same cache policy used for MCP responses. */
@@ -153,6 +156,11 @@ export async function mcpForwarder(request: Request, env: Pick<Env, 'JOPLIN_MCP'
 				startedAt: upstreamStartedAt,
 				status: upstream.status,
 			});
+		}
+		if (upstream.status === 401) {
+			// Sidecar bearer drift is a gateway failure, not an OAuth client token failure.
+			await upstream.body?.cancel();
+			return errorResponse(502, 'upstream_unavailable');
 		}
 		return forwardedResponse(upstream);
 	} catch (error) {

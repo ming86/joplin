@@ -1,9 +1,17 @@
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
+import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload } from 'jose';
 
 /** Google's public signing keys for OpenID Connect ID tokens. */
 const GOOGLE_JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 /** Issuer values Google may use for a valid ID token. */
 const GOOGLE_ISSUERS = ['https://accounts.google.com', 'accounts.google.com'];
+
+/** Raised when Google's signing keys cannot be fetched or parsed due to an upstream outage. */
+export class GoogleJwksError extends Error {
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
+		this.name = 'GoogleJwksError';
+	}
+}
 
 /** A Google identity produced only after its signed ID token has been verified. */
 export interface GoogleIdentity {
@@ -27,20 +35,36 @@ export interface VerifyGoogleIdTokenArgs {
 	expectedNonce: string;
 }
 
+/** Distinguish transient Google JWKS transport/parse failures from invalid token claims or signatures. */
+function isJwksUnavailableError(error: unknown): boolean {
+	if (error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid) return true;
+	if (error instanceof errors.JOSEError) return error.code === 'ERR_JOSE_GENERIC';
+	return true;
+}
+
 /**
  * Verify a Google ID token and return its trusted account identity claims.
  * Signature, algorithm, issuer, audience, expiry, required claims, nonce, and
  * verified-email status are checked before any claim is returned.
+ * Throws {@link GoogleJwksError} when Google's JWKS endpoint cannot be reached or parsed.
  */
 export async function verifyGoogleIdToken(args: VerifyGoogleIdTokenArgs): Promise<GoogleIdentity> {
 	if (!args.expectedNonce) throw new Error('Expected Google nonce is required');
 
-	const { payload } = await jwtVerify(args.idToken, GOOGLE_JWKS, {
-		audience: args.clientId,
-		issuer: GOOGLE_ISSUERS,
-		algorithms: ['RS256'],
-		requiredClaims: ['exp', 'sub', 'email', 'email_verified', 'nonce'],
-	});
+	let payload: JWTPayload;
+	try {
+		({ payload } = await jwtVerify(args.idToken, GOOGLE_JWKS, {
+			audience: args.clientId,
+			issuer: GOOGLE_ISSUERS,
+			algorithms: ['RS256'],
+			requiredClaims: ['exp', 'sub', 'email', 'email_verified', 'nonce'],
+		}));
+	} catch (error) {
+		if (isJwksUnavailableError(error)) {
+			throw new GoogleJwksError('Google signing keys are unavailable', { cause: error });
+		}
+		throw error;
+	}
 
 	if (payload.nonce !== args.expectedNonce) throw new Error('Google ID token nonce mismatch');
 	return identityFromPayload(payload);
@@ -48,10 +72,11 @@ export async function verifyGoogleIdToken(args: VerifyGoogleIdTokenArgs): Promis
 
 /**
  * Check the exact allowlisted email for an identity returned by
- * {@link verifyGoogleIdToken}.
+ * {@link verifyGoogleIdToken}. Blank allowlists fail closed.
  */
 export function isAllowedGoogleIdentity(identity: GoogleIdentity, allowedEmail: string): boolean {
-	return identity.email.toLowerCase() === allowedEmail.trim().toLowerCase();
+	const configured = allowedEmail.trim().toLowerCase();
+	return configured.length > 0 && identity.email.trim().toLowerCase() === configured;
 }
 
 /** Convert verified JWT claims to the small identity shape used by the auth flow. */
