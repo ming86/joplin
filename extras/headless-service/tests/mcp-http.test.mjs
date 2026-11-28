@@ -164,7 +164,7 @@ test('HTTP shutdown aborts the dispatched account operation', { timeout: 10000 }
 	await entered.promise;
 	await server.close();
 	assert.equal(signal.aborted, true);
-	assert.equal((await pending).json.result.structuredContent.error.code, 'request_cancelled');
+	assert.equal(JSON.parse((await pending).json.result.content[0].text).error.code, 'request_cancelled');
 });
 
 test('HTTP client disconnection leaves dispatched write work running', { timeout: 10000 }, async t => {

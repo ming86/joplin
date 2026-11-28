@@ -83,7 +83,7 @@ test('revision client sends only fixed flat headless actions and validates nativ
 	]);
 	assert.ok(calls.every(call => call[0] === 'services/headless' && call[2] === 'POST' && call[4] === signal));
 	assert.deepEqual(calls.map(call => call[5]), [
-		{ writeOperation: true }, { writeOperation: true }, { writeOperation: false }, { writeOperation: false }, { writeOperation: false },
+		{ writeOperation: false }, { writeOperation: true }, { writeOperation: false }, { writeOperation: false }, { writeOperation: false },
 	]);
 });
 
@@ -345,9 +345,8 @@ test('revision client requires a base revision and preserves safe native failure
 	});
 	const malformedCapture = createRevisionClient(async () => ({ id: noteId, title: 'bad response' }));
 	await assert.rejects(malformedCapture.readNoteWithRevision(noteId), error => {
-		assert.equal(error.code, 'write_outcome_unknown');
-		assert.equal(error.outcomeUnknown, true);
-		assert.equal(error.cause.code, 'invalid_backend_response');
+		assert.equal(error.code, 'invalid_backend_response');
+		assert.equal(error.outcomeUnknown, false);
 		assert.equal(error.diagnostics.path, 'services/headless');
 		assert.equal(error.diagnostics.operation, 'readNote');
 		assert.equal(error.diagnostics.stage, 'validation');

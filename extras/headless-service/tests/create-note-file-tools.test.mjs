@@ -86,14 +86,14 @@ test('create_note file parameter keeps destination, nested-file and closed-objec
 	const validFile = { download_url: bodyFile.download_url, file_id: bodyFile.file_id };
 
 	const missingDestination = await tools.call('create_note', { title: 'Missing destination', body_file: validFile });
-	assert.equal(missingDestination.structuredContent.error.code, 'notebook_id_required');
+	assert.equal(JSON.parse(missingDestination.content[0].text).error.code, 'notebook_id_required');
 	for (const args of [
 		{ title: 'Missing file id', notebook_id: notebookId, body_file: { download_url: bodyFile.download_url } },
 		{ title: 'Unknown root field', notebook_id: notebookId, body_file: validFile, local_path: '/tmp/body.md' },
 		{ title: 'Unknown file field', notebook_id: notebookId, body_file: { ...validFile, local_path: '/tmp/body.md' } },
 	]) {
 		const result = await tools.call('create_note', args);
-		assert.equal(result.structuredContent.error.code, 'invalid_tool_arguments');
+		assert.equal(JSON.parse(result.content[0].text).error.code, 'invalid_tool_arguments');
 	}
 	assert.equal(writes, 0);
 });
@@ -108,7 +108,7 @@ test('create_note rejects body and body_file together, including an empty inline
 		title: 'Conflict', notebook_id: notebookId, body: '', body_file: bodyFile,
 	});
 	assert.equal(result.isError, true);
-	assert.equal(result.structuredContent.error.code, 'note_file_body_conflict');
+	assert.equal(JSON.parse(result.content[0].text).error.code, 'note_file_body_conflict');
 	assert.equal(reads, 0);
 	assert.equal(writes, 0);
 });
@@ -120,8 +120,9 @@ test('create_note does not create a note when the downloaded file is invalid UTF
 	}, { async readBodyFile() { throw new ServiceError('note_file_invalid_utf8'); } });
 	const result = await tools.call('create_note', { title: 'Invalid', notebook_id: notebookId, body_file: bodyFile });
 	assert.equal(result.isError, true);
-	assert.equal(result.structuredContent.error.code, 'note_file_invalid_utf8');
-	assert.match(result.structuredContent.error.message, /valid UTF-8/);
+	const error = JSON.parse(result.content[0].text).error;
+	assert.equal(error.code, 'note_file_invalid_utf8');
+	assert.match(error.message, /valid UTF-8/);
 	assert.equal(writes, 0);
 });
 
@@ -159,8 +160,9 @@ test('create_note returns an unknown outcome if the committed snapshot body is m
 	});
 	const result = await tools.call('create_note', { title: 'Uncertain', notebook_id: notebookId });
 	assert.equal(result.isError, true);
-	assert.equal(result.structuredContent.error.code, 'write_outcome_unknown');
-	assert.equal(result.structuredContent.error.outcomeUnknown, true);
+	const error = JSON.parse(result.content[0].text).error;
+	assert.equal(error.code, 'write_outcome_unknown');
+	assert.equal(error.outcomeUnknown, true);
 });
 
 
@@ -182,8 +184,9 @@ test('file capacity rejection precedes native creation and direct calls release 
 		},
 	});
 	const failed = await tools.call('create_note', { title: 'Title', notebook_id: notebookId, body_file: { ...bodyFile, file_id: 'too-large' } });
-	assert.equal(failed.structuredContent.error.code, 'resource_capacity_exceeded');
-	assert.match(failed.structuredContent.error.message, /capacity/);
+	const failedError = JSON.parse(failed.content[0].text).error;
+	assert.equal(failedError.code, 'resource_capacity_exceeded');
+	assert.match(failedError.message, /capacity/);
 	assert.equal(writes, 0);
 	assert.equal(capacity.usedBytes, 0);
 	const saved = await tools.call('create_note', { title: 'Title', notebook_id: notebookId, body_file: bodyFile });

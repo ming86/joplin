@@ -128,7 +128,9 @@ test('attachment file input schemas publish client file parameters and retain us
 		{ filename: 'unknown-file-field.bin', content_file: { ...file, local_path: '/tmp/file.bin' } },
 	]) {
 		const result = await catalog.call('create_attachment', args);
-		assert.equal(result.structuredContent.error.code, 'invalid_tool_arguments');
+		assert.equal(result.isError, true);
+		assert.equal(result.structuredContent, undefined);
+		assert.equal(JSON.parse(result.content[0].text).error.code, 'invalid_tool_arguments');
 	}
 	assert.equal(reads, 0);
 	assert.equal(writes, 0);
@@ -265,8 +267,11 @@ test('attachment file base64 capacity is reserved before encoding and before eit
 		['update_attachment', { id: resourceId, content_file: file }],
 	]) {
 		const result = await tools.call(name, args);
-		assert.equal(result.structuredContent.error.code, 'resource_capacity_exceeded');
-		assert.match(result.structuredContent.error.message, /capacity/);
+		assert.equal(result.isError, true);
+		assert.equal(result.structuredContent, undefined);
+		const error = JSON.parse(result.content[0].text).error;
+		assert.equal(error.code, 'resource_capacity_exceeded');
+		assert.match(error.message, /capacity/);
 		assert.equal(capacity.usedBytes, 0);
 	}
 	assert.equal(writes, 0);

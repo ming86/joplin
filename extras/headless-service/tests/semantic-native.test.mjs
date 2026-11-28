@@ -92,7 +92,7 @@ test('actual SQLCipher Joplin core -> HTTP fixture embeddings -> encrypted seman
 	fail=true;await raw(`/notes/${note.id}`,'PUT',{title:'Dogs',body:'Canine replacement fixture'});
 	await until(async()=> (await client.call('get_status')).structuredContent.semantic.state==='degraded','provider failure not reported');
 	result=await client.call('semantic_search_notes',{query:'canine'});
-	assert.equal(result.isError,true);assert.equal(result.structuredContent.error.code,'embedding_rate_limited');
+	assert.equal(result.isError,true);assert.equal(JSON.parse(result.content[0].text).error.code,'embedding_rate_limited');
 	result=await client.call('search_notes',{query:'Dogs',mode:'hybrid'});assert.equal(result.structuredContent.executedMode,'keyword');
 	assert.ok((await client.call('get_note',{id:note.id})).structuredContent.body.includes('Canine'));
 	await until(async()=>{const keyword=await client.call('search_notes',{query:'Dogs',mode:'keyword'});return keyword.structuredContent.results.some(item=>item.id===note.id);},'keyword search did not return the updated note while embeddings were unavailable');

@@ -27,14 +27,20 @@ function createSession({ allowWrites = false, config = account(), customBackend 
 	return createMcpSession(service, { allowWrites });
 }
 
-function assertServerInfo(result) {
+function assertServerInfo(result, { expectIcons = false } = {}) {
 	const info = result._meta?.[serverInfoKey];
 	assert.equal(info?.name, 'joplin-headless');
-	assert.equal(info?.version, '0.2.0');
+	assert.equal(info?.version, '0.3.0');
 	assert.equal(info?.title, 'Joplin MCP');
-	assert.equal(info?.icons?.[0]?.mimeType, 'image/png');
-	assert.deepEqual(info?.icons?.[0]?.sizes, ['256x256']);
-	assert.ok(info?.icons?.[0]?.src.startsWith('data:image/png;base64,'));
+	assert.equal(typeof info?.description, 'string');
+	assert.ok(info.description.length > 0);
+	if (expectIcons) {
+		assert.equal(info?.icons?.[0]?.mimeType, 'image/png');
+		assert.deepEqual(info?.icons?.[0]?.sizes, ['256x256']);
+		assert.ok(info?.icons?.[0]?.src.startsWith('data:image/png;base64,'));
+	} else {
+		assert.equal(Object.hasOwn(info, 'icons'), false);
+	}
 }
 
 function assertCacheHints(result) {
@@ -52,8 +58,10 @@ test('modern discovery works before initialization and advertises the implemente
 	assert.equal(response.result.resultType, 'complete');
 	assert.deepEqual(new Set(response.result.supportedVersions), new Set(modernVersions));
 	assert.deepEqual(response.result.capabilities, { tools: {}, resources: {} });
+	assert.equal(typeof response.result.instructions, 'string');
+	assert.ok(response.result.instructions.includes('Read-only session'));
 	assertCacheHints(response.result);
-	assertServerInfo(response.result);
+	assertServerInfo(response.result, { expectIcons: true });
 });
 
 test('modern tools/list and tools/call use complete results, cache hints, and server identity', async t => {

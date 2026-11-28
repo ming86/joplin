@@ -15,6 +15,7 @@ import { StdioTestClient } from '../scripts/lib/stdio-client.mjs';
 const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });
 const initialize = version => request(1, 'initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 'test-client', version: '1' } });
 const call = (id, name, args = {}) => request(id, 'tools/call', { name, arguments: args });
+const toolError = result => JSON.parse(result.content[0].text).error;
 function session(options, customBackend = backend(), config = account(), factories = {}) {
 	return createMcpSession(createAccountRegistry([config], { makeBackend: () => customBackend, ...factories }).forPrincipal(config.id, config.id), options);
 }
@@ -26,8 +27,10 @@ test('MCP negotiates both pinned versions; unknown version proposes supported ve
 		assert.equal(result.result.protocolVersion, version === '2099-01-01' ? '2025-11-25' : version);
 		assert.deepEqual(result.result.capabilities, { tools: {}, resources: {} });
 		assert.equal(result.result.serverInfo.name, 'joplin-headless');
-		assert.equal(result.result.serverInfo.version, '0.2.0');
+		assert.equal(result.result.serverInfo.version, '0.3.0');
 		assert.equal(result.result.serverInfo.title, 'Joplin MCP');
+		assert.equal(typeof result.result.serverInfo.description, 'string');
+		assert.ok(result.result.serverInfo.description.length > 0);
 		assert.equal(result.result.serverInfo.icons[0].mimeType, 'image/png');
 		assert.deepEqual(result.result.serverInfo.icons[0].sizes, ['256x256']);
 		const iconDataUrl = result.result.serverInfo.icons[0].src;
@@ -73,7 +76,8 @@ test('get_status returns sync/decryption details, forwards cancellation, and rep
 	b.status = async () => { throw new ServiceError('backend_request_failed'); };
 	const failure = (await s.handle(call(3, 'get_status'))).result;
 	assert.equal(failure.isError, true);
-	assert.equal(failure.structuredContent.error.code, 'backend_request_failed');
+	assert.equal(failure.structuredContent, undefined);
+	assert.equal(toolError(failure).code, 'backend_request_failed');
 	s.close();
 });
 test('get_status carries the core email through real HTTP transport into MCP structured content', async t => {
@@ -95,7 +99,7 @@ test('get_status carries the core email through real HTTP transport into MCP str
 		assert.equal(result.structuredContent.accountEmail, 'joplin.user@example.test');
 		assert.equal(result.structuredContent.accountId, 'alice');
 		const tool = (await s.handle(request(3, 'tools/list'))).result.tools.find(item => item.name === 'get_status');
-		assert.ok(tool.outputSchema.anyOf[0].required.includes('accountEmail'));
+		assert.ok(tool.outputSchema.required.includes('accountEmail'));
 	} finally { s.close(); }
 });
 test('invalid envelopes and ids; unknown methods; no response or tool execution for notifications', async () => {
@@ -184,8 +188,8 @@ test('semantic search publishes ranked chunks, maps account inputs, and reports 
 		assertSchema(schemaOf(tools));
 		const unavailable = await withoutIndex.handle(call(3, 'semantic_search_notes', { query: 'dog sitters' }));
 		assert.equal(unavailable.result.isError, true);
-		assert.equal(unavailable.result.structuredContent.error.code, 'semantic_unavailable');
-		assert.equal(unavailable.result.structuredContent.error.outcomeUnknown, false);
+		assert.equal(toolError(unavailable.result).code, 'semantic_unavailable');
+		assert.equal(toolError(unavailable.result).outcomeUnknown, false);
 	} finally { withoutIndex.close(); }
 
 	const config = account();
@@ -230,14 +234,14 @@ test('semantic search publishes ranked chunks, maps account inputs, and reports 
 		]) {
 			const invalid = await withIndex.handle(call(id, 'semantic_search_notes', args));
 			assert.equal(invalid.result.isError, true);
-			assert.equal(invalid.result.structuredContent.error.code, code);
+			assert.equal(toolError(invalid.result).code, code);
 		}
 		assert.equal(searchInputs.length, beforeInvalid, 'invalid inputs do not reach the semantic backend');
 
 		searchChunks = async () => { throw new ServiceError('embedding_provider_unavailable'); };
 		const providerUnavailable = await withIndex.handle(call(7, 'semantic_search_notes', { query: 'dog' }));
 		assert.equal(providerUnavailable.result.isError, true);
-		assert.equal(providerUnavailable.result.structuredContent.error.code, 'embedding_provider_unavailable');
+		assert.equal(toolError(providerUnavailable.result).code, 'embedding_provider_unavailable');
 	} finally { withIndex.close(); }
 });
 test('tool schemas reject account switching, arbitrary properties and invalid pagination before backend use', async () => {
@@ -264,7 +268,7 @@ test('create_note requires an explicit notebook and accepts either destination f
 
 		const omitted = (await s.handle(call(3, 'create_note', { title: 'No destination' }))).result;
 		assert.equal(omitted.isError, true);
-		assert.equal(omitted.structuredContent.error.code, 'notebook_id_required');
+		assert.equal(toolError(omitted).code, 'notebook_id_required');
 		assert.equal(createdInputs.length, 0, 'the configured default is not used');
 
 		const canonical = (await s.handle(call(4, 'create_note', { title: 'Canonical', notebook_id: folderId }))).result;
@@ -282,7 +286,7 @@ test('create_note requires an explicit notebook and accepts either destination f
 	const onlyNotebook = session({ allowWrites: true }, soleBackend, account()); await ready(onlyNotebook);
 	try {
 		const omitted = (await onlyNotebook.handle(call(2, 'create_note', { title: 'No destination' }))).result;
-		assert.equal(omitted.structuredContent.error.code, 'notebook_id_required');
+		assert.equal(toolError(omitted).code, 'notebook_id_required');
 		assert.equal(notebookScans, 0, 'the sole-readable-notebook fallback is not queried');
 		assert.equal(writes, 0);
 	} finally { onlyNotebook.close(); }
@@ -307,14 +311,14 @@ test('opt-in writes also require account permission, preserve unknown outcomes a
 	const config = account(); config.permissions = ['read'];
 	const denied = session({ allowWrites: true }, b, config); await ready(denied);
 	const args = { parentId: folderId, title: 'x', body: 'y' };
-	assert.equal((await denied.handle(call(2, 'create_note', args))).result.structuredContent.error.code, 'operation_not_permitted'); assert.equal(calls, 0);
+	assert.equal(toolError((await denied.handle(call(2, 'create_note', args))).result).code, 'operation_not_permitted'); assert.equal(calls, 0);
 	const s = session({ allowWrites: true }, b); await ready(s);
 	const result = (await s.handle(call(2, 'create_note', args))).result;
-	assert.equal(result.structuredContent.error.outcomeUnknown, true); assert.equal(calls, 1);
+	assert.equal(toolError(result).outcomeUnknown, true); assert.equal(calls, 1);
 	assert.ok(!JSON.stringify(result).includes('private-token'));
 	const revision = (await s.handle(call(3, 'read_note', { id: noteId }))).result.structuredContent.revision_id;
-	assert.equal((await s.handle(call(4, 'update_note', { id: noteId }))).result.structuredContent.error.code, 'invalid_tool_arguments');
-	assert.equal((await s.handle(call(5, 'update_note', { id: noteId, base_revision_id: revision }))).result.structuredContent.error.code, 'invalid_tool_arguments');
+	assert.equal(toolError((await s.handle(call(4, 'update_note', { id: noteId }))).result).code, 'invalid_tool_arguments');
+	assert.equal(toolError((await s.handle(call(5, 'update_note', { id: noteId, base_revision_id: revision }))).result).code, 'invalid_tool_arguments');
 });
 test('write replies expose revision metadata and unexpected errors stay safe', async () => {
 	const b = backend(); const s = session({ allowWrites: true }, b); await ready(s);
@@ -339,7 +343,7 @@ test('active duplicate ids, concurrency, cancellation and close reach underlying
 	assert.equal((await s.handle(call('slow', 'get_note', { id: noteId }))).error.code, -32600);
 	assert.equal((await s.handle(call('other', 'get_note', { id: noteId }))).error.code, -32000);
 	assert.equal(await s.handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'slow' } }), null);
-	assert.equal((await pending).result.structuredContent.error.code, 'request_cancelled');
+	assert.equal(toolError((await pending).result).code, 'request_cancelled');
 	const more = s.handle(call(5, 'get_note', { id: noteId })); s.close(); await more;
 	assert.ok((await s.handle(call(6, 'get_status'))).error);
 });
@@ -463,7 +467,7 @@ test('launched MCP process uses real HTTP, survives API failure, and does not re
 	const client = new StdioTestClient(config); t.after(() => client.close());
 	await client.initialize();
 	const r = await client.call('create_note', { parentId: folderId, title: 'x', body: 'y' });
-	assert.equal(r.structuredContent.error.code, 'write_outcome_unknown'); assert.equal(posts, 1);
+	assert.equal(toolError(r).code, 'write_outcome_unknown'); assert.equal(posts, 1);
 	assert.equal((await client.call('get_note', { id: noteId })).isError, true);
 	assert.deepEqual(await client.request('ping'), {}); assert.ok(!client.stderr.includes('private response'));
 	await client.close(); assert.equal(client.child.exitCode, 0);

@@ -56,10 +56,10 @@ test('list_revisions publishes the read-only selector, timestamp, pagination, an
 		assert.deepEqual(input.notebook_ids.items.pattern, '^[a-f0-9]{32}$');
 		assert.equal(input.include_descendants.default, true);
 		assert.equal(input.page.minimum, 1);
-		assert.equal(input.page.maximum, Number.MAX_SAFE_INTEGER);
+		assert.equal(input.page.maximum, 10_000_000);
 		assert.equal(input.page.default, 1);
 		assert.equal(input.limit.minimum, 1);
-		assert.equal(input.limit.maximum, Number.MAX_SAFE_INTEGER);
+		assert.equal(input.limit.maximum, 10_000_000);
 		assert.equal(input.limit.default, 20);
 		assert.equal(input.since.minimum, Number.MIN_SAFE_INTEGER);
 		assert.equal(input.until.maximum, Number.MAX_SAFE_INTEGER);
@@ -101,7 +101,7 @@ test('list_revisions publishes the read-only selector, timestamp, pagination, an
 		assert.equal(Object.hasOwn(response.items[0], 'accountId'), false);
 		assert.equal(Object.hasOwn(response.items[0], 'body'), false);
 
-		const output = definition.outputSchema.anyOf[0];
+		const output = definition.outputSchema;
 		assert.equal(output.additionalProperties, false);
 		assert.deepEqual(output.required, ['accountEmail', 'items', 'page', 'limit', 'hasMore']);
 		assert.deepEqual(Object.keys(response).sort(), Object.keys(output.properties).sort());
@@ -142,7 +142,8 @@ test('list_revisions forwards selectors, signed time bounds, defaults, and uncap
 			params: { name: 'list_revisions', arguments: { note_ids: ['not-a-native-id'] } },
 		});
 		assert.equal(badIds.result.isError, true);
-		assert.equal(badIds.result.structuredContent.error.code, 'invalid_tool_arguments');
+		assert.equal(badIds.result.structuredContent, undefined);
+		assert.equal(JSON.parse(badIds.result.content[0].text).error.code, 'invalid_tool_arguments');
 		assert.equal(calls.length, 1);
 	} finally {
 		session.close();
@@ -161,10 +162,11 @@ test('list_revisions returns a fixed safe detail for native revision errors', as
 			params: { name: 'list_revisions', arguments: {} },
 		});
 		assert.equal(response.result.isError, true);
-		assert.deepEqual(response.result.structuredContent.error, {
+		assert.equal(response.result.structuredContent, undefined);
+		assert.deepEqual(JSON.parse(response.result.content[0].text).error, {
 			code: 'revision_invalid_request', message: 'The revision request is invalid.', outcomeUnknown: false,
 		});
-		assert.ok(!JSON.stringify(response.result.structuredContent).includes('private native diagnostic'));
+		assert.ok(!response.result.content[0].text.includes('private native diagnostic'));
 	} finally {
 		console.error = originalError;
 		session.close();

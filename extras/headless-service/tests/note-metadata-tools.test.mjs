@@ -121,8 +121,10 @@ test('metadata reads reject all slicing selectors before reading a note', async 
 		for (const selector of [{ offset: 0 }, { max_chars: 0 }, { length: 1 }]) {
 			const result = await tools.call(name, { id: noteId, output: 'metadata', ...selector });
 			assert.equal(result.isError, true);
-			assert.equal(result.structuredContent.error.code, 'note_file_slice_conflict');
-			assert.match(result.structuredContent.error.message, /body selectors or navigation/);
+			assert.equal(result.structuredContent, undefined);
+			const error = JSON.parse(result.content[0].text).error;
+			assert.equal(error.code, 'note_file_slice_conflict');
+			assert.match(error.message, /body selectors or navigation/);
 		}
 	}
 	assert.equal(context.reads, 0);
@@ -133,11 +135,15 @@ test('read tool schemas describe metadata as a distinct body-free result mode', 
 	for (const name of ['read_note', 'get_note']) {
 		const definition = tools.list().find(tool => tool.name === name);
 		assert.deepEqual(definition.inputSchema.properties.output.enum, ['inline', 'file', 'metadata']);
-		assert.match(definition.description, /output=metadata.*size is unknown/i);
-		assert.match(definition.description, /output=file.*large note.*full rewrite.*model context/i);
-		assert.match(definition.description, /partial edits for small changes/i);
+		if (name === 'read_note') {
+			assert.match(definition.description, /output=metadata.*size is unknown/i);
+			assert.match(definition.description, /output=file.*large note.*full rewrite.*model context/i);
+			assert.match(definition.description, /partial edits for small changes/i);
+		} else {
+			assert.match(definition.description, /Deprecated compatibility alias for read_note/);
+		}
 
-		const success = definition.outputSchema.anyOf[0];
+		const success = definition.outputSchema;
 		for (const field of ['todo_due', 'source_url', 'source', 'source_application']) {
 			assert.ok(success.properties[field], field);
 			assert.ok(success.required.includes(field), `${name} requires ${field}`);

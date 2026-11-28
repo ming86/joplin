@@ -84,7 +84,7 @@ test('revision and conflict mode schemas match real inline, file, and metadata r
 	const session = createFixtureSession();
 	t.after(() => session.close());
 	const toolsResponse = await session.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-	const schemas = new Map(toolsResponse.result.tools.map(tool => [tool.name, tool.outputSchema.anyOf[0]]));
+	const schemas = new Map(toolsResponse.result.tools.map(tool => [tool.name, tool.outputSchema]));
 	const noteIdArgs = { note_id: noteId, revision_id: fromRevisionId };
 	const revisionSchema = schemas.get('read_note_revision');
 	assert.equal(revisionSchema.oneOf.length, 3);

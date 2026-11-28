@@ -144,6 +144,6 @@ test('createTools presents grep account identity only as accountEmail and publis
 	assert.equal(Object.hasOwn(value, 'accountId'), false);
 	assert.equal(Object.hasOwn(value.items[0], 'accountId'), false);
 	assert.equal(JSON.stringify(value).includes(privateAccountId), false);
-	assert.deepEqual(Object.keys(value).sort(), Object.keys(definition.outputSchema.anyOf[0].properties).sort());
-	assert.deepEqual(Object.keys(value.items[0]).sort(), Object.keys(definition.outputSchema.anyOf[0].properties.items.items.properties).sort());
+	assert.deepEqual(Object.keys(value).sort(), Object.keys(definition.outputSchema.properties).sort());
+	assert.deepEqual(Object.keys(value.items[0]).sort(), Object.keys(definition.outputSchema.properties.items.items.properties).sort());
 });

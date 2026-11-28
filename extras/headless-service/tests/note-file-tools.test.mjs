@@ -19,6 +19,7 @@ const note = {
 	revision_id: revisionId, previous_revision_id: null, changed: false, updated_time: 10,
 };
 const bodyFile = { download_url: 'https://files.example.test/edited?secret=hidden', file_id: 'file-edited' };
+const toolError = result => JSON.parse(result.content[0].text).error;
 
 /** Build a tool catalog with the production snapshot store and a bounded fake service. */
 function fixture(t, overrides = {}, options = {}) {
@@ -162,12 +163,12 @@ test('line selectors reject character slicing and reversed ranges before reading
 		{ start_line: 2, length: 1 },
 	]) {
 		const result = await tools.call('read_note', { id: noteId, ...selector });
-		assert.equal(result.structuredContent.error.code, 'note_slice_conflict');
-		assert.match(result.structuredContent.error.message, /Line selectors/);
+		assert.equal(toolError(result).code, 'note_slice_conflict');
+		assert.match(toolError(result).message, /Line selectors/);
 	}
 	const reversed = await tools.call('read_note', { id: noteId, start_line: 3, end_line: 2 });
-	assert.equal(reversed.structuredContent.error.code, 'invalid_note_line_range');
-	assert.match(reversed.structuredContent.error.message, /end_line/);
+	assert.equal(toolError(reversed).code, 'invalid_note_line_range');
+	assert.match(toolError(reversed).message, /end_line/);
 	assert.equal(reads, 0);
 });
 
@@ -178,8 +179,8 @@ test('file mode explicitly rejects every slicing selector before reading the not
 		for (const selector of [{ offset: 0 }, { max_chars: 0 }, { length: 1 }, { start_line: 1 }, { end_line: 1 }]) {
 			const result = await tools.call('read_note', { id: noteId, output, ...selector });
 			assert.equal(result.isError, true);
-			assert.equal(result.structuredContent.error.code, 'note_file_slice_conflict');
-			assert.match(result.structuredContent.error.message, /body selectors/);
+			assert.equal(toolError(result).code, 'note_file_slice_conflict');
+			assert.match(toolError(result).message, /body selectors/);
 		}
 	}
 	assert.equal(reads, 0);
@@ -191,10 +192,10 @@ test('catalog publishes a fixed file-input object and object output variants', a
 	assert.deepEqual(update._meta, { 'openai/fileParams': ['body_file'] });
 	assert.deepEqual(Object.keys(update.inputSchema.properties.body_file.properties), ['download_url', 'file_id', 'mime_type', 'file_name']);
 	assert.deepEqual(update.inputSchema.properties.body_file.required, ['download_url', 'file_id']);
-	assert.match(update.inputSchema.properties.body_file.description, /any body operation.*body_length, body_size_bytes, body_sha256 and body_total_line_count.*edited local file byte count.*SHA-256/);
+	assert.match(update.inputSchema.properties.body_file.description, /any body operation.*body_length, body_size_bytes, body_sha256 and body_total_line_count.*edited local file byte count.*SHA-256/i);
 	assert.match(update.description, /Any supplied body, body_file, body_patch or replace_text includes body_length, body_size_bytes, body_sha256 and body_total_line_count/);
 	assert.match(update.description, /Prefer updating the existing passage/);
-	assert.match(update.description, /intentional boundary addition.*enough exact context.*metadata-only reads do not provide source text/);
+	assert.match(update.inputSchema.properties.body_patch.description, /intentional boundary addition.*metadata-only reads do not provide source text.*enough exact context/);
 	assert.equal(Object.hasOwn(update.inputSchema.properties, 'prepend'), false);
 	assert.equal(Object.hasOwn(update.inputSchema.properties, 'append'), false);
 	assert.match(update.description, /metadata-only updates omit all four measurements/i);
@@ -207,7 +208,7 @@ test('catalog publishes a fixed file-input object and object output variants', a
 		const definition = tools.list().find(tool => tool.name === name);
 		assert.deepEqual(definition.inputSchema.properties.output.enum, ['inline', 'file', 'metadata']);
 		assert.equal(definition.outputSchema.type, 'object');
-		const success = definition.outputSchema.anyOf[0];
+		const success = definition.outputSchema;
 		assert.deepEqual(success.properties.body_start_line.type, ['integer', 'null']);
 		assert.deepEqual(success.properties.body_end_line.type, ['integer', 'null']);
 		assert.equal(success.type, 'object');
@@ -220,7 +221,7 @@ test('catalog publishes a fixed file-input object and object output variants', a
 		for (const field of [...success.required, ...file.required]) assert.ok(Object.hasOwn(value, field), field);
 		for (const field of success.properties.file.required) assert.ok(Object.hasOwn(value.file, field), field);
 	}
-	const updateOutput = update.outputSchema.anyOf[0];
+	const updateOutput = update.outputSchema;
 	assert.deepEqual(updateOutput.required, ['id', 'updated_time', 'revision_id', 'previous_revision_id', 'changed']);
 	for (const field of ['body_length', 'body_size_bytes', 'body_sha256', 'body_total_line_count']) assert.ok(updateOutput.properties[field], field);
 	assert.deepEqual(updateOutput.anyOf, [
@@ -239,7 +240,7 @@ test('fixed update input rejects empty changes and accepts metadata-only changes
 	});
 	const identifiers = { id: noteId, base_revision_id: revisionId };
 	const empty = await tools.call('update_note', identifiers);
-	assert.equal(empty.structuredContent.error.code, 'invalid_tool_arguments');
+	assert.equal(toolError(empty).code, 'invalid_tool_arguments');
 	assert.equal(saves.length, 0);
 	for (const changes of [{ title: 'New title' }, { todo_completed: false }]) {
 		const result = await tools.call('update_note', { ...identifiers, ...changes });
@@ -267,7 +268,7 @@ test('removed update fields are rejected before body-file downloads or note save
 	for (const change of cases) {
 		const result = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, ...change });
 		assert.equal(result.isError, true);
-		assert.equal(result.structuredContent.error.code, 'invalid_tool_arguments');
+		assert.equal(toolError(result).code, 'invalid_tool_arguments');
 	}
 	assert.equal(downloads, 0);
 	assert.equal(saves.length, 0);
@@ -338,9 +339,9 @@ test('body operations report unknown outcome when the saved snapshot has no usab
 	for (let index = 0; index < savedSnapshots.length; index++) {
 		const result = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body_file: bodyFile });
 		assert.equal(result.isError, true);
-		assert.equal(result.structuredContent.error.code, 'write_outcome_unknown');
-		assert.equal(result.structuredContent.error.outcomeUnknown, true);
-		assert.match(result.structuredContent.error.action, /may have committed/);
+		assert.equal(toolError(result).code, 'write_outcome_unknown');
+		assert.equal(toolError(result).outcomeUnknown, true);
+		assert.match(toolError(result).action, /may have committed/);
 	}
 	assert.equal(writes, savedSnapshots.length);
 });
@@ -362,7 +363,7 @@ test('supported body-mode conflicts never download or save, while body and repla
 	for (const conflict of [{ body: '' }, { replace_text: { find: 'a', replace: 'b' } }]) {
 		const result = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body_file: bodyFile, ...conflict });
 		assert.equal(result.isError, true);
-		assert.equal(result.structuredContent.error.code, 'note_file_body_conflict');
+		assert.equal(toolError(result).code, 'note_file_body_conflict');
 	}
 	for (const conflict of [
 		{ body_file: bodyFile },
@@ -371,8 +372,8 @@ test('supported body-mode conflicts never download or save, while body and repla
 	]) {
 		const result = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body_patch: bodyPatch, ...conflict });
 		assert.equal(result.isError, true);
-		assert.equal(result.structuredContent.error.code, 'note_patch_body_conflict');
-		assert.equal(result.structuredContent.error.message, 'body_patch cannot be combined with body_file, body or replace_text. Choose one body-edit mode.');
+		assert.equal(toolError(result).code, 'note_patch_body_conflict');
+		assert.equal(toolError(result).message, 'body_patch cannot be combined with body_file, body or replace_text. Choose one body-edit mode.');
 	}
 	assert.equal(downloads, 0);
 	assert.equal(saves.length, 0);
@@ -396,7 +397,7 @@ test('body patch failures return fixed safe messages', async t => {
 		});
 		const result = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body_patch: bodyPatch });
 		assert.equal(result.isError, true);
-		assert.deepEqual(result.structuredContent.error, { code, message, outcomeUnknown: false });
+		assert.deepEqual(toolError(result), { code, message, outcomeUnknown: false });
 		assert.equal(result.content[0].text.includes('private backend detail'), false);
 	}
 });
@@ -409,10 +410,10 @@ test('file updates require a native base revision and propagate stale revision f
 		throw new ServiceError('note_conflict', false, 'secret backend details');
 	} }, { readBodyFile: async () => 'edited' });
 	const missing = await tools.call('update_note', { id: noteId, body_file: bodyFile });
-	assert.equal(missing.structuredContent.error.code, 'invalid_tool_arguments');
+	assert.equal(toolError(missing).code, 'invalid_tool_arguments');
 	assert.equal(saves, 0);
 	const stale = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body_file: bodyFile });
-	assert.equal(stale.structuredContent.error.code, 'note_conflict');
+	assert.equal(toolError(stale).code, 'note_conflict');
 	assert.equal(stale.content[0].text.includes('secret backend'), false);
 	assert.equal(saves, 1);
 });
@@ -424,8 +425,8 @@ test('file failures have helpful safe errors and do not reach the native write',
 	});
 	const result = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body_file: bodyFile });
 	assert.equal(result.isError, true);
-	assert.equal(result.structuredContent.error.code, 'note_file_download_failed');
-	assert.match(result.structuredContent.error.message, /fresh accessible file/);
+	assert.equal(toolError(result).code, 'note_file_download_failed');
+	assert.match(toolError(result).message, /fresh accessible file/);
 	assert.equal(result.content[0].text.includes('secret=hidden'), false);
 	assert.equal(saves, 0);
 });
@@ -441,7 +442,7 @@ test('file updates reject exhausted capacity before saving and retain supplied r
 		async readBodyFile(file, signal, owner) { owner.reserve(33); return 'unused'; },
 	});
 	const failed = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body_file: bodyFile });
-	assert.equal(failed.structuredContent.error.code, 'resource_capacity_exceeded');
+	assert.equal(toolError(failed).code, 'resource_capacity_exceeded');
 	assert.equal(writes, 0);
 	assert.equal(capacity.usedBytes, 0);
 

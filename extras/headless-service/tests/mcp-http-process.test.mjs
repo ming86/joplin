@@ -28,13 +28,19 @@ const note = {
 };
 
 /** Check the server identity carried by a modern complete result. */
-function assertServerInfo(info) {
+function assertServerInfo(info, { expectIcons = false } = {}) {
 	assert.equal(info?.name, 'joplin-headless');
-	assert.equal(info?.version, '0.2.0');
+	assert.equal(info?.version, '0.3.0');
 	assert.equal(info?.title, 'Joplin MCP');
-	assert.equal(info?.icons?.[0]?.mimeType, 'image/png');
-	assert.deepEqual(info?.icons?.[0]?.sizes, ['256x256']);
-	assert.ok(info?.icons?.[0]?.src.startsWith('data:image/png;base64,'));
+	assert.equal(typeof info?.description, 'string');
+	assert.ok(info.description.length > 0);
+	if (expectIcons) {
+		assert.equal(info?.icons?.[0]?.mimeType, 'image/png');
+		assert.deepEqual(info?.icons?.[0]?.sizes, ['256x256']);
+		assert.ok(info?.icons?.[0]?.src.startsWith('data:image/png;base64,'));
+	} else {
+		assert.equal(Object.hasOwn(info, 'icons'), false);
+	}
 }
 
 /** Return an unused fixed loopback port for the child process configuration. */
@@ -209,7 +215,8 @@ test('HTTP MCP launcher serves authenticated stateless requests and stops cleanl
 	assert.deepEqual(discovered.body.result.capabilities, { tools: {}, resources: {} });
 	assert.equal(discovered.body.result.ttlMs, 0);
 	assert.equal(discovered.body.result.cacheScope, 'private');
-	assertServerInfo(discovered.body.result._meta?.['io.modelcontextprotocol/serverInfo']);
+	assert.equal(typeof discovered.body.result.instructions, 'string');
+	assertServerInfo(discovered.body.result._meta?.['io.modelcontextprotocol/serverInfo'], { expectIcons: true });
 
 	const modernRead = await post(baseUrl, bearerToken, {
 		jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'read_note', arguments: { id: noteId } },

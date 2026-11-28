@@ -118,7 +118,7 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	assert.equal(conflicts.structuredContent.hasMore, false);
 	const ordinaryNoteConflict = await mcp.call('read_conflict', { id: noteId });
 	assert.equal(ordinaryNoteConflict.isError, true);
-	assert.equal(ordinaryNoteConflict.structuredContent.error.code, 'conflict_not_found');
+	assert.equal(JSON.parse(ordinaryNoteConflict.content[0].text).error.code, 'conflict_not_found');
 	const createdRevision = await mcp.call('read_note_revision', { note_id: noteId, revision_id: initialRevisionId });
 	assert.equal(createdRevision.isError, false);
 	assert.equal(createdRevision.structuredContent.body, initialBody);
@@ -193,8 +193,8 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 		replace_text: { find: revisedBody, replace: `${marker} stale update` },
 	});
 	assert.equal(staleWrite.isError, true);
-	assert.equal(staleWrite.structuredContent.error.code, 'note_conflict');
-	assert.equal(staleWrite.structuredContent.error.outcomeUnknown, false);
+	assert.equal(JSON.parse(staleWrite.content[0].text).error.code, 'note_conflict');
+	assert.equal(JSON.parse(staleWrite.content[0].text).error.outcomeUnknown, false);
 	assert.equal((await mcp.call('read_note', { id: noteId })).structuredContent.body, `${marker} revised 😀`);
 
 	// Exercise contextual patching through the real encrypted core using only fixture-local note text.
@@ -291,8 +291,8 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 		body_patch: '@@\n-first: old\n+first: stale\n',
 	});
 	assert.equal(stalePatch.isError, true);
-	assert.equal(stalePatch.structuredContent.error.code, 'note_conflict');
-	assert.equal(stalePatch.structuredContent.error.outcomeUnknown, false);
+	assert.equal(JSON.parse(stalePatch.content[0].text).error.code, 'note_conflict');
+	assert.equal(JSON.parse(stalePatch.content[0].text).error.outcomeUnknown, false);
 	const beforeFailedPatch = await mcp.call('read_note', { id: patchNoteId });
 	const revisionCountBeforeFailedPatch = patchHistory.structuredContent.items.length;
 	const failedPatch = await mcp.call('update_note', {
@@ -302,8 +302,8 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 		title: 'MCP failed patch must not change title',
 	});
 	assert.equal(failedPatch.isError, true);
-	assert.equal(failedPatch.structuredContent.error.code, 'note_patch_not_found');
-	assert.equal(failedPatch.structuredContent.error.outcomeUnknown, false);
+	assert.equal(JSON.parse(failedPatch.content[0].text).error.code, 'note_patch_not_found');
+	assert.equal(JSON.parse(failedPatch.content[0].text).error.outcomeUnknown, false);
 	assert.ok(!JSON.stringify(failedPatch).includes('should not be applied'));
 	const afterFailedPatch = await mcp.call('read_note', { id: patchNoteId });
 	assert.equal(afterFailedPatch.structuredContent.body, beforeFailedPatch.structuredContent.body);
@@ -351,7 +351,7 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 		id: patchNoteId, base_revision_id: exported.structuredContent.revision_id,
 		body_file: { download_url: 'https://fixture.example.test/body.md', file_id: 'stale-native-roundtrip' },
 	});
-	assert.equal(staleFile.structuredContent.error.code, 'note_conflict');
+	assert.equal(JSON.parse(staleFile.content[0].text).error.code, 'note_conflict');
 	assert.equal((await mcp.call('delete_note', { id: patchNoteId })).isError, false, 'synthetic navigation note is cleaned up through Trash');
 	t.diagnostic('PASS native search/outline/section snapshot, context patch, history, stale guards and complete file roundtrip (HTTPS downloader injected)');
 

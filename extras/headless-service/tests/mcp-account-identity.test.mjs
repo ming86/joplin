@@ -137,8 +137,33 @@ test('logs failed auxiliary status lookup while preserving the successful result
 	} finally { console.error = original; }
 });
 
+test('forwards AbortSignal to status and caches explicit null emails briefly', async () => {
+	let calls = 0;
+	let receivedSignal;
+	let time = 1_000;
+	const service = {
+		async status(signal) {
+			calls++;
+			receivedSignal = signal;
+			return { accountEmail: calls === 1 ? null : accountEmail };
+		},
+	};
+	const controller = new AbortController();
+	const present = createAccountResultPresenter(service, { nullCacheTtlMs: 5_000, now: () => time });
+	assert.deepEqual(await present('read_note', { accountId }, controller.signal), { accountEmail: null });
+	assert.equal(receivedSignal, controller.signal);
+	assert.equal(calls, 1);
+	// Explicit null stays cached until the TTL expires.
+	time += 4_999;
+	assert.deepEqual(await present('read_note', { accountId }, controller.signal), { accountEmail: null });
+	assert.equal(calls, 1);
+	time += 1;
+	assert.deepEqual(await present('read_note', { accountId }, controller.signal), { accountEmail });
+	assert.equal(calls, 2);
+});
+
 test('output schemas describe nullable emails only where results carry account identity', () => {
-	const success = name => getToolOutputSchema(name).anyOf[0];
+	const success = name => getToolOutputSchema(name);
 	for (const name of ['read_note', 'get_note', 'search_notes', 'list_revisions', 'list_note_revisions', 'read_note_revision',
 		'compare_note_revisions', 'list_conflicts', 'read_conflict', 'update_notebook', 'delete_notebook',
 		'create_tag', 'rename_tag', 'read_attachment', 'create_attachment', 'update_attachment',

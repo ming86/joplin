@@ -25,13 +25,19 @@ function createSession(customBackend = backend(), allowWrites = false) {
 }
 
 /** Check the server identity carried by a modern complete result. */
-function assertServerInfo(info) {
+function assertServerInfo(info, { expectIcons = false } = {}) {
 	assert.equal(info?.name, 'joplin-headless');
-	assert.equal(info?.version, '0.2.0');
+	assert.equal(info?.version, '0.3.0');
 	assert.equal(info?.title, 'Joplin MCP');
-	assert.equal(info?.icons?.[0]?.mimeType, 'image/png');
-	assert.deepEqual(info?.icons?.[0]?.sizes, ['256x256']);
-	assert.ok(info?.icons?.[0]?.src.startsWith('data:image/png;base64,'));
+	assert.equal(typeof info?.description, 'string');
+	assert.ok(info.description.length > 0);
+	if (expectIcons) {
+		assert.equal(info?.icons?.[0]?.mimeType, 'image/png');
+		assert.deepEqual(info?.icons?.[0]?.sizes, ['256x256']);
+		assert.ok(info?.icons?.[0]?.src.startsWith('data:image/png;base64,'));
+	} else {
+		assert.equal(Object.hasOwn(info, 'icons'), false);
+	}
 }
 
 function createWire(session) {
@@ -89,7 +95,8 @@ test('stdio serves modern discovery, tool listing and tool calls without initial
 	assert.deepEqual(discovery.capabilities, { tools: {}, resources: {} });
 	assert.equal(discovery.ttlMs, 0);
 	assert.equal(discovery.cacheScope, 'private');
-	assertServerInfo(discovery._meta?.['io.modelcontextprotocol/serverInfo']);
+	assert.equal(typeof discovery.instructions, 'string');
+	assertServerInfo(discovery._meta?.['io.modelcontextprotocol/serverInfo'], { expectIcons: true });
 
 	const listing = (await wire.request(request(2, 'tools/list'))).result;
 	assert.equal(listing.resultType, 'complete');

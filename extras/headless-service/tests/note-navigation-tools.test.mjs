@@ -130,16 +130,19 @@ test('navigation rejects conflicting selectors and ambiguous or invalid sections
 		[{ outline: true, section: '1' }, 'note_navigation_conflict'],
 		...[{ offset: 0 }, { max_chars: 0 }, { length: 1 }, { start_line: 1 }, { end_line: 1 }].map(selector => [{ outline: true, ...selector }, 'note_navigation_conflict']),
 		...[{ start_line: 1 }, { end_line: 1 }].map(selector => [{ section: '1', ...selector }, 'note_navigation_conflict']),
-		...[{ outline: true }, { outline: false }, { section: '1' }].flatMap(selector => ['metadata', 'file'].map(output => [{ ...selector, output }, 'note_file_slice_conflict'])),
+		...[{ outline: true }, { section: '1' }].flatMap(selector => ['metadata', 'file'].map(output => [{ ...selector, output }, 'note_file_slice_conflict'])),
 		[{ section: 'Same' }, 'note_section_ambiguous'],
 		[{ section: 'Sam' }, 'note_section_not_found'],
 		[{ section: '9' }, 'note_section_not_found'],
 	]) {
 		const result = await f.read(args);
 		assert.equal(result.isError, true, JSON.stringify(args));
-		assert.equal(result.structuredContent.error.code, code, JSON.stringify(args));
-		assert.ok(result.structuredContent.error.message, 'navigation errors carry a fixed safe explanation');
+		const error = JSON.parse(result.content[0].text).error;
+		assert.equal(error.code, code, JSON.stringify(args));
+		assert.ok(error.message, 'navigation errors carry a fixed safe explanation');
 	}
+	assert.equal((await f.read({ outline: false, output: 'metadata' })).isError, false);
+	assert.equal((await f.read({ outline: false, output: 'file' })).isError, false);
 	assert.equal((await f.read({ section: '2' })).structuredContent.body, '# Same\nsecond');
 	assert.equal((await f.read({ section: '1' })).structuredContent.body, '# Same\nfirst\n');
 });
@@ -147,14 +150,14 @@ test('navigation rejects conflicting selectors and ambiguous or invalid sections
 test('empty outlines and HTML reads preserve their distinct behavior and file exports remain complete', async () => {
 	const f = fixture('plain text 😀');
 	assert.deepEqual((await f.read({ outline: true })).structuredContent.outline, []);
-	assert.equal((await f.read({ section: '0' })).structuredContent.error.code, 'note_section_not_found');
+	assert.equal(JSON.parse((await f.read({ section: '0' })).content[0].text).error.code, 'note_section_not_found');
 	f.set({ body: '' });
 	const empty = (await f.read({ outline: true })).structuredContent;
 	assert.deepEqual(empty.outline, []);
 	assertSource(empty, '');
 	f.set({ markup_language: 2, body: '<h1>HTML</h1>\n<p>body 😀</p>' });
 	for (const args of [{ outline: true }, { section: 'HTML' }]) {
-		assert.equal((await f.read(args)).structuredContent.error.code, 'note_navigation_unsupported');
+		assert.equal(JSON.parse((await f.read(args)).content[0].text).error.code, 'note_navigation_unsupported');
 	}
 	assert.equal((await f.read()).structuredContent.body, '<h1>HTML</h1>\n<p>body 😀</p>');
 	const file = await f.read({ output: 'file' });
@@ -200,7 +203,7 @@ test('catalog schemas separate outline metadata from paging and declare every na
 		assert.equal(schema.inputSchema.additionalProperties, false);
 		assert.equal(schema.inputSchema.properties.outline.type, 'boolean');
 		assert.equal(schema.inputSchema.properties.section.type, 'string');
-		const success = schema.outputSchema.anyOf[0];
+		const success = schema.outputSchema;
 		const outlineBranch = success.anyOf.find(branch => branch.required.includes('outline'));
 		const value = (await f.read({ outline: true }, name)).structuredContent;
 		for (const key of [...success.required, ...outlineBranch.required]) assert.ok(Object.hasOwn(value, key), key);
@@ -212,9 +215,9 @@ test('catalog schemas separate outline metadata from paging and declare every na
 			assert.ok(Object.hasOwn(section, key), key);
 		}
 	}
-	const searchRow = tools.get('search_notes').outputSchema.anyOf[0].properties.results.items;
+	const searchRow = tools.get('search_notes').outputSchema.properties.results.items;
 	assert.equal(searchRow.additionalProperties, false);
 	assert.equal(searchRow.properties.section.type, 'string');
 	assert.equal(searchRow.properties.section_heading.type, 'string');
-	assert.match(tools.get('read_note').description, /refresh the outline/);
+	assert.match(tools.get('read_note').description, /Refresh the outline/i);
 });

@@ -57,17 +57,23 @@ function exchange(server, message, overrides = {}) {
 	});
 }
 
-/** Check modern completion and server identity without fixing a product version string. */
-function assertComplete(response) {
+/** Check modern completion and server identity, requiring icons only on discovery replies. */
+function assertComplete(response, { expectIcons = false } = {}) {
 	assert.equal(response.status, 200);
 	assert.equal(response.json.result.resultType, 'complete');
 	const info = response.json.result._meta[serverInfoKey];
 	assert.equal(info.name, 'joplin-headless');
-	assert.equal(info.version, '0.2.0');
+	assert.equal(info.version, '0.3.0');
 	assert.equal(info.title, 'Joplin MCP');
-	assert.equal(info.icons[0].mimeType, 'image/png');
-	assert.deepEqual(info.icons[0].sizes, ['256x256']);
-	assert.ok(info.icons[0].src.startsWith('data:image/png;base64,'));
+	assert.equal(typeof info.description, 'string');
+	assert.ok(info.description.length > 0);
+	if (expectIcons) {
+		assert.equal(info.icons[0].mimeType, 'image/png');
+		assert.deepEqual(info.icons[0].sizes, ['256x256']);
+		assert.ok(info.icons[0].src.startsWith('data:image/png;base64,'));
+	} else {
+		assert.equal(Object.hasOwn(info, 'icons'), false);
+	}
 }
 
 /** Check an HTTP/JSON-RPC error pair and preserve the incoming request id. */
@@ -85,7 +91,9 @@ test('modern HTTP discovers, lists, reads and saves through the account service 
 	b.createNoteWithRevision = async (input, signal) => { writes++; return create(input, signal); };
 	const server = await start(t, b, true);
 	const discover = await exchange(server, request(1, 'server/discover'));
-	assertComplete(discover);
+	assertComplete(discover, { expectIcons: true });
+	assert.equal(typeof discover.json.result.instructions, 'string');
+	assert.ok(discover.json.result.instructions.includes('Request user approval before mutating'));
 	assert.ok(discover.json.result.supportedVersions.includes(version));
 	assert.deepEqual(discover.json.result.capabilities, { tools: {}, resources: {} });
 	const listed = await exchange(server, request(2, 'tools/list'));
@@ -197,9 +205,6 @@ test('modern HTTP keeps a small edit to a large note response compact', async t 
 	assert.equal(result.body_size_bytes, Buffer.byteLength(savedBody));
 	assert.equal(result.body_sha256, createHash('sha256').update(savedBody, 'utf8').digest('hex'));
 	assert.equal(result.body_total_line_count, 1);
-	// The modern server identity, including its embedded icon, is returned in _meta; measure the tool reply without that metadata.
-	const responseWithoutServerMetadata = { ...response.json, result: { ...response.json.result } };
-	delete responseWithoutServerMetadata.result._meta;
-	assert.ok(Buffer.byteLength(JSON.stringify(responseWithoutServerMetadata)) < 10_000, 'the tool reply does not echo the large updated note body');
+	assert.ok(Buffer.byteLength(response.text) < 10_000, 'the full modern tool reply stays compact without echoing the large body or PNG icon');
 	assert.equal(writes, 1);
 });

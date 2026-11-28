@@ -67,7 +67,7 @@ test('note, search, list and revision tools serialize projected account identiti
 	const list = assertMatchingContent(await tools.call('list_notes'));
 	assertEmail(list);
 	assertEmail(list.items[0]);
-	const listSchema = tools.list().find(tool => tool.name === 'list_notes').outputSchema.anyOf[0];
+	const listSchema = tools.list().find(tool => tool.name === 'list_notes').outputSchema;
 	assert.deepEqual(listSchema.properties.accountEmail.type, ['string', 'null']);
 	assert.equal(listSchema.required.includes('accountEmail'), false);
 	assert.equal(Object.hasOwn(listSchema.properties, 'accountId'), false);
@@ -102,7 +102,7 @@ test('list_notes preserves optional page attribution and satisfies the advertise
 		assert.equal(Object.hasOwn(result, 'accountEmail'), attributed);
 		if (attributed) assertEmail(result);
 		assertEmail(result.items[0]);
-		const schema = tools.list().find(tool => tool.name === 'list_notes').outputSchema.anyOf[0];
+		const schema = tools.list().find(tool => tool.name === 'list_notes').outputSchema;
 		// Check the actual page and row contracts: required fields and every returned field's type.
 		for (const [record, contract] of [[result, schema], [result.items[0], schema.properties.items.items]]) {
 			for (const key of contract.required) assert.ok(Object.hasOwn(record, key), key);
@@ -112,7 +112,7 @@ test('list_notes preserves optional page attribution and satisfies the advertise
 					assert.notEqual(contract.additionalProperties, false, key);
 					continue;
 				}
-				const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+				const type = value === null ? 'null' : Array.isArray(value) ? 'array' : Number.isInteger(value) && [rule.type].flat().includes('integer') ? 'integer' : typeof value;
 				assert.ok([rule.type].flat().includes(type), key);
 			}
 		}

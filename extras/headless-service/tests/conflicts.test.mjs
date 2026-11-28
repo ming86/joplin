@@ -213,7 +213,9 @@ test('conflict MCP errors use safe messages and list/read work as a paired read-
 	});
 	const result = await failing.call('read_conflict', { id: conflictId });
 	assert.equal(result.isError, true);
-	assert.equal(result.structuredContent.error.code, 'conflict_not_found');
-	assert.equal(result.structuredContent.error.message, 'The requested device-local sync conflict was not found.');
-	assert.ok(!JSON.stringify(result.structuredContent).includes('private backend details'));
+	assert.equal(result.structuredContent, undefined);
+	const error = JSON.parse(result.content[0].text).error;
+	assert.equal(error.code, 'conflict_not_found');
+	assert.equal(error.message, 'The requested device-local sync conflict was not found.');
+	assert.ok(!result.content[0].text.includes('private backend details'));
 });

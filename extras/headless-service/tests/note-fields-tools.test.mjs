@@ -55,12 +55,14 @@ test('note field schemas expose writable due and source URL values with clear se
 	for (const definition of [create, update]) {
 		assert.equal(definition.inputSchema.properties.todo_due.type, 'integer');
 		assert.equal(Object.hasOwn(definition.inputSchema.properties.todo_due, 'minimum'), false);
-		assert.match(definition.inputSchema.properties.todo_due.description, /Unix epoch milliseconds.*negative values.*0 to clear/i);
+		assert.match(definition.inputSchema.properties.todo_due.description, /Unix epoch milliseconds.*negative values/i);
 		assert.equal(definition.inputSchema.properties.source_url.type, 'string');
-		assert.match(definition.inputSchema.properties.source_url.description, /empty string to clear/i);
 		assert.equal(Object.hasOwn(definition.inputSchema.properties, 'source'), false);
 		assert.equal(Object.hasOwn(definition.inputSchema.properties, 'source_application'), false);
 	}
+	assert.match(create.inputSchema.properties.todo_due.description, /0 means no due date/i);
+	assert.match(update.inputSchema.properties.todo_due.description, /0 to clear/i);
+	assert.match(update.inputSchema.properties.source_url.description, /empty string to clear/i);
 	assert.match(update.inputSchema.properties.source_url.description, /Omit to preserve/);
 	assert.match(update.inputSchema.properties.base_revision_id.description, /create_note or a previous update_note result/);
 	assert.match(update.description, /read_note, grep_notes, create_note or a previous update_note result/);
@@ -170,7 +172,7 @@ test('update_note forwards body_patch with metadata and includes saved-body meas
 	assert.equal(result.content[0].text.includes('Initial saved body'), false);
 });
 
-test('update_note measures the returned snapshot for all six supplied body operation modes', async () => {
+test('update_note measures the returned snapshot for all four supplied body operation modes', async () => {
 	const savedSnapshot = 'Saved native 🧪\r\n';
 	const updates = [];
 	const service = {
@@ -188,8 +190,6 @@ test('update_note measures the returned snapshot for all six supplied body opera
 		{ body_file: bodyFile },
 		{ body_patch: bodyPatch },
 		{ replace_text: { find: 'old', replace: '' } },
-		{ prepend: '' },
-		{ append: '' },
 	];
 	for (const operation of bodyOperations) {
 		const result = await output.call('update_note', { id: noteId, base_revision_id: revisionId, ...operation });

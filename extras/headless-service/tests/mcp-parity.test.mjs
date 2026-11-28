@@ -42,9 +42,14 @@ async function update(session, changes, id = 2, baseRevisionId = undefined) {
 	}, id);
 }
 
+function toolError(result) {
+	return JSON.parse(result.content[0].text).error;
+}
+
 function assertToolError(result, code) {
 	assert.equal(result.isError, true);
-	assert.equal(result.structuredContent.error.code, code);
+	assert.equal(result.structuredContent, undefined);
+	assert.equal(toolError(result).code, code);
 }
 
 test('Desktop read tools expose rich metadata and return full bodies by default with UTF-16-safe slices', async () => {
@@ -114,12 +119,14 @@ test('MCP note metadata schemas and revision updates preserve due and source URL
 		for (const schema of [createSchema, updateSchema]) {
 			assert.equal(schema.properties.todo_due.type, 'integer');
 			assert.equal(Object.hasOwn(schema.properties.todo_due, 'minimum'), false);
-			assert.match(schema.properties.todo_due.description, /Unix epoch milliseconds.*negative values.*0 to clear/i);
+			assert.match(schema.properties.todo_due.description, /Unix epoch milliseconds.*negative values/i);
 			assert.equal(schema.properties.source_url.type, 'string');
-			assert.match(schema.properties.source_url.description, /empty string to clear/i);
 			assert.equal(Object.hasOwn(schema.properties, 'source'), false);
 			assert.equal(Object.hasOwn(schema.properties, 'source_application'), false);
 		}
+		assert.match(createSchema.properties.todo_due.description, /0 means no due date/i);
+		assert.match(updateSchema.properties.todo_due.description, /0 to clear/i);
+		assert.match(updateSchema.properties.source_url.description, /empty string to clear/i);
 		assert.match(updateSchema.properties.is_todo.description, /resets its existing due date and completion state/i);
 		assert.match(updateSchema.properties.is_todo.description, /explicitly supplied todo_due and todo_completed values are applied after that reset/i);
 
@@ -356,7 +363,7 @@ test('MCP write catalog carries mutation annotations and rejects unsafe note sta
 		assert.deepEqual(byName.get('update_note').inputSchema.required, ['id', 'base_revision_id']);
 		assert.equal(byName.get('update_note').annotations.destructiveHint, true);
 		assert.equal(byName.get('delete_note').annotations.destructiveHint, true);
-		assert.equal(byName.get('delete_note').annotations.idempotentHint, true);
+		assert.equal(byName.get('delete_note').annotations.idempotentHint, false);
 		assert.equal(byName.get('create_notebook').annotations.readOnlyHint, false);
 		assert.equal(byName.get('manage_tags').annotations.readOnlyHint, false);
 	} finally { writable.close(); }
@@ -528,7 +535,7 @@ test('MCP creation uses one native revision action; native revision updates are 
 		failCreate = true;
 		const uncertain = await invoke(session, 'create_note', { title: 'Uncertain', body: markdown, notebook_id: folderId }, 3);
 		assertToolError(uncertain, 'write_outcome_unknown');
-		assert.equal(uncertain.structuredContent.error.outcomeUnknown, true);
+		assert.equal(toolError(uncertain).outcomeUnknown, true);
 		assert.equal(noteCreates, 2, 'the failed native creation is not retried');
 		failCreate = false;
 
@@ -542,7 +549,7 @@ test('MCP creation uses one native revision action; native revision updates are 
 		failRevisionUpdate = true;
 		const lostRevisionReply = await update(session, { id: noteId, title: 'Native update' }, 5);
 		assertToolError(lostRevisionReply, 'write_outcome_unknown');
-		assert.equal(lostRevisionReply.structuredContent.error.outcomeUnknown, true);
+		assert.equal(toolError(lostRevisionReply).outcomeUnknown, true);
 		assert.equal(revisionUpdates, 2, 'the failed conditional update is not retried');
 
 		const deleted = (await invoke(session, 'delete_note', { id: noteId }, 6)).structuredContent;
@@ -680,21 +687,21 @@ test('MCP reports structured core validation messages and keeps other 400 respon
 	await ready(session);
 	try {
 		const args = { title: 'Rejected note', body: '', notebook_id: folderId };
-		const validation = (await invoke(session, 'create_note', args)).structuredContent.error;
+		const validation = toolError(await invoke(session, 'create_note', args));
 		assert.deepEqual(validation, { code: 'validation_error', message: 'The request did not pass validation.', outcomeUnknown: false });
 		assert.equal(JSON.stringify(validation).includes(validationMessage), false);
 
-		const failedUpdate = (await update(session, { id: noteId, title: 'Rejected update' }, 3)).structuredContent.error;
+		const failedUpdate = toolError(await update(session, { id: noteId, title: 'Rejected update' }, 3));
 		assert.deepEqual(failedUpdate, { code: 'validation_error', message: 'The request did not pass validation.', outcomeUnknown: false });
 		assert.equal(JSON.stringify(failedUpdate).includes('The note update is invalid.'), false);
 
 		failure = 'generic';
-		const generic = (await invoke(session, 'create_note', args, 4)).structuredContent.error;
+		const generic = toolError(await invoke(session, 'create_note', args, 4));
 		assert.deepEqual(generic, { code: 'backend_request_failed', outcomeUnknown: false });
 		assert.equal(JSON.stringify(generic).includes('private upstream text'), false);
 
 		failure = 'malformed';
-		const malformed = (await invoke(session, 'create_note', args, 5)).structuredContent.error;
+		const malformed = toolError(await invoke(session, 'create_note', args, 5));
 		assert.deepEqual(malformed, { code: 'backend_request_failed', outcomeUnknown: false });
 		assert.equal(writes, 4);
 	} finally { session.close(); }

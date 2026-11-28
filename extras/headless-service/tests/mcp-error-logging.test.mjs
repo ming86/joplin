@@ -42,7 +42,7 @@ test('tool failures log once with tool and backend diagnostics while retaining t
 		const { value, entries } = await captureLogs(() => session.handle({
 			jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_note', arguments: { id: noteId } },
 		}));
-		assert.equal(value.result.structuredContent.error.code, 'backend_unavailable');
+		assert.equal(JSON.parse(value.result.content[0].text).error.code, 'backend_unavailable');
 		const log = parseLog(entries);
 		assert.equal(log.tool, 'get_note');
 		assert.equal(log.method, 'GET');
@@ -61,7 +61,7 @@ test('expected tool validation failures stay quiet', async () => {
 		const { value, entries } = await captureLogs(() => session.handle({
 			jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_note', arguments: { id: noteId } },
 		}));
-		assert.equal(value.result.structuredContent.error.code, 'validation_error');
+		assert.equal(JSON.parse(value.result.content[0].text).error.code, 'validation_error');
 		assert.equal(entries.length, 0);
 	} finally { session.close(); }
 });
@@ -94,7 +94,7 @@ test('session tool-call escapes are logged with tool context and preserve the op
 		const { value, entries } = await captureLogs(() => session.handle({
 			jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_note', arguments: arguments_ },
 		}));
-		assert.equal(value.result.structuredContent.error.code, 'operation_failed');
+		assert.equal(JSON.parse(value.result.content[0].text).error.code, 'operation_failed');
 		const log = parseLog(entries);
 		assert.equal(log.tool, 'get_note');
 		assert.equal(log.operation, 'mcp_tools_call');
