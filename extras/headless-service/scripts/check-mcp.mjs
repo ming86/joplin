@@ -14,7 +14,7 @@ try {
 	if (process.argv[3]) assert.equal((await client.call('get_note', { id: process.argv[3] })).isError, false);
 	const search = await client.call('search_notes', { query: process.argv[4] ?? 'mcp', mode: 'keyword', limit: 5 });
 	assert.equal(search.isError, false);
-	if (process.argv[3] && process.argv[4]) assert.ok(search.structuredContent.items.some(n => n.id === process.argv[3]));
+	if (process.argv[3] && process.argv[4]) assert.ok(search.structuredContent.results.some(n => n.id === process.argv[3]));
 	console.log('PASS mcp-account-read-and-keyword-requests');
 	await client.close(); assert.equal(client.child.exitCode, 0);
 	console.log(`PASS mcp-read-smoke (protocol ${init.protocolVersion}; no writes or model calls)`);

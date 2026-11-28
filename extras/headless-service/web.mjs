@@ -27,7 +27,7 @@ async function main() {
 		const stop = () => resolveStop();
 		process.once('SIGTERM', stop); process.once('SIGINT', stop);
 		if (config.stdio) {
-			transport = serveStdio(createMcpSession(runtime.service, { allowWrites: runtime.allowWrites }));
+			transport = serveStdio(createMcpSession(runtime.service, { allowWrites: runtime.allowWrites, semanticEnabled: runtime.semanticConfig?.enabled === true }));
 			transport.done.then(result => { if (result.failed) process.exitCode = 1; resolveStop(); });
 		}
 		console.error('web: ready (loopback listener; synchronization not observed)');

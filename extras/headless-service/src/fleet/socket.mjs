@@ -63,7 +63,7 @@ const digest = s => createHash('sha256').update(s).digest();
  * @param {object} [options.payloadCapacity] Process-owned payload allowance.
  * @returns {Promise<object>} Socket listener and close operation.
  */
-export async function startMcpSocket({ socketPath: filename, token, service, allowWrites, allowAttachmentWrites = true, payloadCapacity = createPayloadCapacity() }) {
+export async function startMcpSocket({ socketPath: filename, token, service, allowWrites, allowAttachmentWrites = true, semanticEnabled, payloadCapacity = createPayloadCapacity() }) {
 	requireValue(/^[A-Za-z0-9_-]{32,256}$/.test(token), 'invalid_mcp_credential');
 	const expected = digest(token), transports = new Set();
 	const noteFileResources = createNoteFileResources({ payloadCapacity });
@@ -71,7 +71,7 @@ export async function startMcpSocket({ socketPath: filename, token, service, all
 		const hello = await firstLine(socket, { maxBytes: 512 });
 		if (!hello || Object.keys(hello).length !== 1 || typeof hello.token !== 'string' || hello.token.length > 256 || !timingSafeEqual(digest(hello.token), expected)) { socket.end('{"authenticated":false}\n'); return; }
 		socket.write('{"authenticated":true}\n');
-		const transport = serveStdio(createMcpSession(service, { allowWrites, allowAttachmentWrites, payloadCapacity, noteFileResources }), { input: socket, output: socket, payloadCapacity });
+		const transport = serveStdio(createMcpSession(service, { allowWrites, allowAttachmentWrites, semanticEnabled, payloadCapacity, noteFileResources }), { input: socket, output: socket, payloadCapacity });
 		transports.add(transport);
 		socket.once('close', () => { void transport.close(); });
 		transport.done.then(() => { transports.delete(transport); socket.end(); }); socket.resume();

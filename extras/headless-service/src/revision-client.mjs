@@ -212,20 +212,17 @@ export function createRevisionClient(request) {
 				});
 			}
 		},
-		/** Read a note and capture its current revision, classifying a lost capture reply as uncertain. */
+		/** Read a note and capture its current revision without classifying read failures as uncertain writes. */
 		async readNoteWithRevision(id, signal) {
 			identifier(id);
 			const startedAt = Date.now();
-			const data = validatedActionResult(await post('readNote', { id }, signal, true), 'readNote', true, startedAt);
+			const data = validatedActionResult(await post('readNote', { id }, signal, false), 'readNote', false, startedAt);
 			try { return noteResult(data, id); }
 			catch (error) {
-				throw new ServiceError('write_outcome_unknown', true, undefined, {
-					cause: error,
-					diagnostics: requestDiagnostics({
-						method: 'POST', path: 'services/headless', operation: 'readNote',
-						elapsedMs: Date.now() - startedAt, stage: 'validation',
-					}),
-				});
+				throw withDiagnostics(error, requestDiagnostics({
+					method: 'POST', path: 'services/headless', operation: 'readNote',
+					elapsedMs: Date.now() - startedAt, stage: 'validation',
+				}));
 			}
 		},
 		/** Update against the caller's native revision ID; never retry a write. */

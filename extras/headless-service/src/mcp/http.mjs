@@ -161,7 +161,7 @@ function capacityError(id, error) {
  * @param {object} [options.payloadCapacity] Process-owned payload allowance.
  * @returns {Promise<object>} Listener address and close operation.
  */
-export async function startMcpHttpServer({ service, allowWrites = false, allowAttachmentWrites = true, bearerToken, listenHost = '127.0.0.1', listenPort = 0, allowedOrigins = [], payloadCapacity = createPayloadCapacity() }) {
+export async function startMcpHttpServer({ service, allowWrites = false, allowAttachmentWrites = true, semanticEnabled, bearerToken, listenHost = '127.0.0.1', listenPort = 0, allowedOrigins = [], payloadCapacity = createPayloadCapacity() }) {
 	if (typeof bearerToken !== 'string' || !bearerToken || /\s/.test(bearerToken)) throw new Error('invalid_mcp_http_token');
 	if (!Number.isInteger(listenPort) || listenPort < 0 || listenPort > 65535) throw new Error('invalid_mcp_http_port');
 	if (typeof listenHost !== 'string' || !listenHost.trim()) throw new Error('invalid_mcp_http_host');
@@ -252,7 +252,7 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 			if (version === undefined && message.method !== 'initialize') return respond(res, 400, { error: 'protocol_version_required' });
 			if (kind === 'response') return respond(res, 202);
 			if (closing) return respond(res, 503, { error: 'server_closing' });
-			const session = createMcpSession(service, { allowWrites, allowAttachmentWrites, stateless: true, noteFileResources, payloadCapacity });
+			const session = createMcpSession(service, { allowWrites, allowAttachmentWrites, semanticEnabled, stateless: true, noteFileResources, payloadCapacity });
 			sessions.add(session);
 			try {
 				// A disconnected client does not cancel a write; only shutdown closes the session.

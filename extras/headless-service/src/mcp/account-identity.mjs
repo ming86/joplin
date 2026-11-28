@@ -31,29 +31,40 @@ function presentRecord(value, accountEmail) {
 	return { ...record, accountEmail };
 }
 
+/** Default short cache duration when the backend explicitly reports no profile email. */
+const defaultNullCacheTtlMs = 5_000;
+
 /**
  * Present public MCP account identities using the authenticated Joplin profile email.
  * Missing status support, unavailable email, and failed auxiliary lookups yield null;
  * they never turn a successful operation into a failure. Successful emails are cached
- * for the bound service lifetime, and concurrent lookups share one status request.
+ * for the bound service lifetime, explicit null responses are cached briefly to avoid
+ * repeating status calls on every tool request, and concurrent lookups share one status request.
  * Call this on result metadata before serializing text or building resource results.
  */
-export function createAccountResultPresenter(service) {
+export function createAccountResultPresenter(service, { nullCacheTtlMs = defaultNullCacheTtlMs, now = Date.now } = {}) {
 	let identity = identities.get(service);
 	if (!identity) {
-		identity = { email: null, pending: null };
+		identity = { email: null, nullUntil: 0, pending: null };
 		identities.set(service, identity);
 	}
 
-	/** Resolve auxiliary identity once per concurrent group, retaining successful emails. */
-	async function resolveEmail() {
+	/** Resolve auxiliary identity once per concurrent group, retaining successful emails and explicit null TTLs. */
+	async function resolveEmail(signal) {
 		if (identity.email !== null) return identity.email;
+		if (identity.nullUntil > now()) return null;
 		if (typeof service.status !== 'function') return null;
+		if (signal?.aborted) return null;
 		if (!identity.pending) {
-			identity.pending = Promise.resolve().then(() => service.status())
+			identity.pending = Promise.resolve().then(() => service.status(signal))
 				.then(status => {
 					const email = profileEmail(status);
-					if (email !== null) identity.email = email;
+					if (email !== null) {
+						identity.email = email;
+						identity.nullUntil = 0;
+					} else if (status && typeof status === 'object' && status.accountEmail === null && nullCacheTtlMs > 0) {
+						identity.nullUntil = now() + nullCacheTtlMs;
+					}
 					return identity.email;
 				}, error => {
 					// Status only supplies optional identity, so report its failure and keep the operation usable.
@@ -66,18 +77,23 @@ export function createAccountResultPresenter(service) {
 	}
 
 	/** Project only catalog-defined account records; status retains its diagnostic binding ID. */
-	return async function present(toolName, value) {
+	return async function present(toolName, value, signal) {
 		if (!value || typeof value !== 'object' || Object.hasOwn(value, 'error')) return value;
 		if (toolName === 'get_status') {
 			const email = profileEmail(value);
-			if (email !== null) identity.email = email;
+			if (email !== null) {
+				identity.email = email;
+				identity.nullUntil = 0;
+			} else if (value.accountEmail === null && nullCacheTtlMs > 0) {
+				identity.nullUntil = now() + nullCacheTtlMs;
+			}
 			return { ...value, accountEmail: email };
 		}
 		const rowKey = identityRows.get(toolName);
 		const rows = rowKey && Array.isArray(value[rowKey]) ? value[rowKey] : [];
 		const hasRoot = rootIdentityTools.has(toolName) && Object.hasOwn(value, 'accountId');
 		if (!hasRoot && !rows.some(row => row && Object.hasOwn(row, 'accountId'))) return value;
-		const email = await resolveEmail();
+		const email = await resolveEmail(signal);
 		const result = hasRoot ? presentRecord(value, email) : { ...value };
 		if (rowKey && Array.isArray(value[rowKey])) result[rowKey] = rows.map(row => presentRecord(row, email));
 		return result;
