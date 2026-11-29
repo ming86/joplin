@@ -195,7 +195,7 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		assert.equal(semanticChunks.isError, false);
 		assert.deepEqual(semanticChunks.structuredContent, {
 			results: [{
-				note_id: noteId, title: note.title, notebook_id: notebookId,
+				note_id: noteId, title: 'A note', notebook_id: notebookId,
 				chunk_index: 2, chunk_text: 'The complete matching source chunk.', score: 0.877,
 			}],
 			total: 1,

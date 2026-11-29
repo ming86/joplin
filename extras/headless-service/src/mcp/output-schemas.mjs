@@ -12,6 +12,8 @@ const exactObject = (properties, required = Object.keys(properties)) => ({ ...ob
 const array = items => ({ type: 'array', items });
 const id = { type: 'string', pattern: '^[a-f0-9]{32}$' };
 const nullableId = { type: ['string', 'null'], pattern: '^[a-f0-9]{32}$' };
+/** Note parent references may be 32-char hex, empty string (root-restored note), or null. */
+const nullableNotebookId = { type: ['string', 'null'], pattern: '^(?:[a-f0-9]{32})?$' };
 const string = { type: 'string' };
 const integer = { type: 'integer' };
 const nonNegativeInt = { type: 'integer', minimum: 0 };
@@ -92,7 +94,7 @@ const status = object({
 	}),
 });
 const searchResult = exactObject({
-	id, title: string, notebook_id: nullableId, updated_time: time, snippet: string,
+	id, title: string, notebook_id: nullableNotebookId, updated_time: time, snippet: string,
 	section: { type: 'string', description: 'Enclosing Markdown section path for a source keyword match.' },
 	section_heading: { type: 'string', description: 'Enclosing section heading, or empty for preamble.' },
 	provenance: { type: 'string', enum: ['keyword', 'semantic', 'hybrid'] }, score: number, semanticExcerpt: string,
@@ -116,7 +118,7 @@ const sectionProperties = {
 const pagingFields = ['body_offset', 'body_returned_chars', 'body_start_line', 'body_end_line', 'has_more', 'offset', 'nextOffset', 'offsetUnit'];
 const readProperties = {
 	...noteProperties, ...sectionProperties, outline: array(outlineEntry), revision_id: id, previous_revision_id: nullableId, changed: boolean,
-	notebook_id: nullableId, notebook_title: nullableString, tags: array(string),
+	notebook_id: nullableNotebookId, notebook_title: nullableString, tags: array(string),
 	body_length: nonNegativeInt,
 	body_size_bytes: nonNegativeInt,
 	body_sha256: sha256,
@@ -189,7 +191,7 @@ const coreOutputSchemas = {
 	}, ['accountEmail', 'requestedMode', 'executedMode', 'semantic', 'hasMore', 'results']),
 	semantic_search_notes: object({
 		results: array(object({
-			note_id: id, title: nullableString, notebook_id: nullableId,
+			note_id: id, title: nullableString, notebook_id: nullableNotebookId,
 			chunk_index: nonNegativeInt, chunk_text: string,
 			score: { type: 'number', description: 'Cosine similarity rounded to 3 decimals.' },
 		})),

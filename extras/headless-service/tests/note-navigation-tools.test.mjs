@@ -219,5 +219,5 @@ test('catalog schemas separate outline metadata from paging and declare every na
 	assert.equal(searchRow.additionalProperties, false);
 	assert.equal(searchRow.properties.section.type, 'string');
 	assert.equal(searchRow.properties.section_heading.type, 'string');
-	assert.match(tools.get('read_note').description, /Refresh the outline/i);
+	assert.match(tools.get('read_note').description, /refresh outline/i);
 });

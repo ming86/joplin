@@ -370,3 +370,47 @@ test('dynamic instructions reflect allowWrites and semanticEnabled on both initi
 		session.close();
 	}
 });
+
+test('output schemas accept empty-string notebook_id for notes restored to the notebook root', async () => {
+	const rootNote = {
+		id: noteId, accountId: 'alice', parent_id: '', title: 'Root note', body: 'Hello\n',
+		created_time: 1, updated_time: 2, is_todo: 0, todo_completed: 0, todo_due: 0,
+		source_url: '', source: '', source_application: '',
+		markup_language: 1, encryption_applied: 0, deleted_time: 0, is_locked: 0,
+		notebook_title: null, tags: [], revision_id: revisionId, previous_revision_id: null, changed: false,
+	};
+	const service = {
+		async status() { return { accountEmail: 'alice@example.test' }; },
+		async readNoteWithRevision() { return rootNote; },
+		async search() {
+			return {
+				accountId: 'alice', requestedMode: 'keyword', executedMode: 'keyword',
+				semantic: { state: 'unavailable' }, hasMore: false, total: 1, items: [rootNote],
+			};
+		},
+		async semanticSearchNotes() {
+			return {
+				items: [{ noteId, title: 'Root note', notebookId: '', chunkIndex: 0, chunkText: 'Hello', score: 0.9 }],
+				total: 1,
+			};
+		},
+	};
+	const session = createMcpSession(service, { stateless: true });
+	try {
+		const tools = new Map((await session.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.map(t => [t.name, t]));
+		for (const [name, args] of [
+			['read_note', { id: noteId }],
+			['get_note', { id: noteId }],
+			['search_notes', { query: 'title:Root', mode: 'keyword' }],
+			['semantic_search_notes', { query: 'hello' }],
+		]) {
+			const res = (await session.handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } })).result;
+			assert.equal(res.isError, false, name);
+			const actualNotebookId = name.includes('search') ? res.structuredContent.results[0].notebook_id : res.structuredContent.notebook_id;
+			assert.equal(actualNotebookId, '', `${name} preserves root notebook_id ''`);
+			assert.deepEqual(validateJsonSchema(tools.get(name).outputSchema, res.structuredContent, name), [], name);
+		}
+	} finally {
+		session.close();
+	}
+});
