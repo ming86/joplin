@@ -28,9 +28,9 @@ const noteProperties = {
 	id, parent_id: string, title: string, body: string,
 	created_time: time, updated_time: time,
 	is_todo: { type: 'integer', enum: [0, 1] },
-	todo_due: { type: 'integer', description: 'Unix epoch milliseconds; negative values pre-1970, 0 means no due date.' },
+	todo_due: { type: 'integer', description: 'Unix epoch ms (0 = none).' },
 	todo_completed: { type: 'integer' },
-	source_url: { type: 'string', description: 'Origin URL; empty string means no source URL.' },
+	source_url: { type: 'string', description: 'Origin URL ("" = none).' },
 	source: string,
 	source_application: string,
 	markup_language: integer,
@@ -69,7 +69,7 @@ const syncReport = object({
 	startTime: nullableTime, completedTime: nullableTime, counters: syncCounters, errorCount: nonNegativeInt,
 });
 const syncTimestamp = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
-const nullableSyncTimestamp = { type: ['integer', 'null'], minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: 'Unix epoch milliseconds, or null until completion.' };
+const nullableSyncTimestamp = { type: ['integer', 'null'], minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
 const periodicFullSync = object({
 	startTime: syncTimestamp,
 	completedTime: nullableSyncTimestamp,
@@ -81,8 +81,8 @@ const status = object({
 	sync: object({
 		running: boolean,
 		pending: boolean,
-		kind: { type: ['string', 'null'], enum: ['full', 'upload', 'poll', null], description: 'Current scheduler kind (may be non-null during preparation and authentication while running is false).' },
-		lastPeriodicFullSync: { description: 'Latest periodic full sync timing (retained including when it failed; resets when the service restarts).', anyOf: [periodicFullSync, { type: 'null' }] },
+		kind: { type: ['string', 'null'], enum: ['full', 'upload', 'poll', null] },
+		lastPeriodicFullSync: { anyOf: [periodicFullSync, { type: 'null' }] },
 		report: { anyOf: [syncReport, { type: 'null' }] },
 	}),
 	decryption: object({

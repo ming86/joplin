@@ -15,7 +15,7 @@ const object = (properties, required = Object.keys(properties), description) => 
 const notebook = {
 	id,
 	title: { type: 'string' },
-	parent_id: { type: 'string', description: 'Parent notebook id, or an empty string for a top-level notebook.' },
+	parent_id: { type: 'string', description: 'Parent id ("" for root).' },
 	accountEmail,
 };
 

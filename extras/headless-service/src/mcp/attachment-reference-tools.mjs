@@ -12,11 +12,11 @@ const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotent
 /** Register the read-only MCP tool for current-body attachment references. */
 export function registerAttachmentReferenceTools(add, service) {
 	add('list_attachment_notes',
-		'List notes whose current saved bodies reference an attachment id (including dangling links, Trash notes with deleted_time, and conflict copies with is_conflict; encrypted or locked notes are omitted). Scans bodies directly instead of the asynchronous attachment-reference index and downloads no attachment bytes.',
+		'List notes whose current bodies link an attachment id (includes dangling links, Trash notes, and conflicts).',
 		object({
-			id: { ...id, description: 'Attachment id (from list_note_attachments, create_attachment, or note links).' },
-			page: { ...page, description: 'Page number (default 1).' },
-			limit: { ...limit, description: 'Max notes per page (default 20, max 100).' },
+			id: { ...id, description: 'Attachment id.' },
+			page: { ...page, description: 'Page number.' },
+			limit: { ...limit, description: 'Max notes per page.' },
 		}, ['id']),
 		(args, signal) => service.listAttachmentNotes({ id: args.id, page: args.page, limit: args.limit ?? 20 }, signal),
 		readAnnotations,

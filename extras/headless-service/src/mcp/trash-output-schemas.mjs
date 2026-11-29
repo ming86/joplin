@@ -9,7 +9,7 @@ const object = (properties, required = Object.keys(properties), description) => 
 
 const accountEmail = { type: ['string', 'null'] };
 const id = { type: 'string', pattern: '^[a-f0-9]{32}$' };
-const parentId = { type: 'string', description: 'Parent notebook id, or empty string for root.' };
+const parentId = { type: 'string', description: 'Parent id ("" for root).' };
 const trashItemProperties = {
 	id,
 	type: { type: 'string', enum: ['note', 'notebook'] },

@@ -14,10 +14,10 @@ const restoreAnnotations = { readOnlyHint: false, destructiveHint: false, idempo
 /** Register Trash inspection and optional restore tools. */
 export function registerTrashTools(add, service, { allowWrites = true } = {}) {
 	add('list_trash',
-		'List deleted notes and notebooks in Trash, newest first (metadata only; includes conflict copies and locked items; encrypted titles are masked).',
+		'List deleted notes and notebooks in Trash, newest first (metadata only; encrypted titles masked).',
 		object({
-			page: { ...page, description: 'Page number (default 1).' },
-			limit: { ...limit, description: 'Max Trash items per page (default 20, max 100).' },
+			page: { ...page, description: 'Page number.' },
+			limit: { ...limit, description: 'Max Trash items per page.' },
 		}),
 		(args, signal) => service.listTrash({ page: args.page, limit: args.limit ?? 20 }, signal),
 		readAnnotations,
@@ -25,14 +25,14 @@ export function registerTrashTools(add, service, { allowWrites = true } = {}) {
 
 	if (allowWrites) {
 		add('restore_note',
-			'Restore a deleted note from Trash to its original notebook when available, else the notebook root. Keeps its ID and history; call read_note before update_note for base_revision_id.',
+			'Restore a deleted note from Trash to its original notebook or root.',
 			object({ id: { ...id, description: 'Deleted note id from list_trash.' } }, ['id']),
 			(args, signal) => service.restoreNote({ id: args.id }, signal),
 			restoreAnnotations,
 		);
 
 		add('restore_notebook',
-			'Restore a deleted notebook and its deleted descendant notebooks and notes from Trash to its original parent when available, else the notebook root.',
+			'Restore a deleted notebook and its deleted descendants from Trash to its original parent or root.',
 			object({ id: { ...id, description: 'Deleted notebook id from list_trash.' } }, ['id']),
 			(args, signal) => service.restoreNotebook({ id: args.id }, signal),
 			restoreAnnotations,

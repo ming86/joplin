@@ -168,7 +168,7 @@ export const revisionConflictOutputSchemas = {
 				parent_revision_id: nullableId,
 				captured_time: {
 					type: 'integer', minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER,
-					description: 'Native item_updated_time (Unix epoch ms); may be adjusted to preserve parent order and is not collection, synchronization, or first-observed time.',
+					description: 'Native item_updated_time (Unix epoch ms).',
 				},
 				current_title: { type: ['string', 'null'] },
 				current_notebook_id: nullableId,

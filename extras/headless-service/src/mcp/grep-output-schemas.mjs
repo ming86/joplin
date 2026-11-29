@@ -10,18 +10,18 @@ const line = object({
 	line_number: { type: 'integer', minimum: 1 },
 	text: { type: 'string' },
 	truncated: { type: 'boolean' },
-	line_length: { type: 'integer', minimum: 0, description: 'Original line length in UTF-16 code units.' },
+	line_length: { type: 'integer', minimum: 0 },
 });
 
 const match = object({
 	note_id: { type: 'string', pattern: '^[a-f0-9]{32}$' },
 	title: { type: 'string' },
 	notebook_id: { type: ['string', 'null'], pattern: '^[a-f0-9]{32}$' },
-	revision_id: { type: 'string', pattern: '^[a-f0-9]{32}$', description: 'Pass as base_revision_id to update_note.' },
+	revision_id: { type: 'string', pattern: '^[a-f0-9]{32}$' },
 	line_number: { type: 'integer', minimum: 1 },
 	text: { type: 'string' },
 	truncated: { type: 'boolean' },
-	line_length: { type: 'integer', minimum: 0, description: 'Original line length in UTF-16 code units.' },
+	line_length: { type: 'integer', minimum: 0 },
 	context_before: { type: 'array', items: line },
 	context_after: { type: 'array', items: line },
 });
