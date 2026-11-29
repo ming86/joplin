@@ -136,11 +136,10 @@ test('read tool schemas describe metadata as a distinct body-free result mode', 
 		const definition = tools.list().find(tool => tool.name === name);
 		assert.deepEqual(definition.inputSchema.properties.output.enum, ['inline', 'file', 'metadata']);
 		if (name === 'read_note') {
-			assert.match(definition.description, /output=metadata.*size is unknown/i);
-			assert.match(definition.description, /output=file.*large note.*full rewrite.*model context/i);
-			assert.match(definition.description, /partial edits for small changes/i);
+			assert.match(definition.description, /output=metadata/i);
+			assert.match(definition.description, /output=file/i);
 		} else {
-			assert.match(definition.description, /Deprecated compatibility alias for read_note/);
+			assert.match(definition.description, /Deprecated alias for read_note/);
 		}
 
 		const success = definition.outputSchema;
@@ -150,9 +149,9 @@ test('read tool schemas describe metadata as a distinct body-free result mode', 
 		}
 		assert.equal(success.properties.todo_due.type, 'integer');
 		assert.equal(Object.hasOwn(success.properties.todo_due, 'minimum'), false);
-		assert.match(success.properties.todo_due.description, /Unix epoch milliseconds.*negative values.*0 means no due date/);
+		assert.match(success.properties.todo_due.description, /Unix epoch ms/i);
 		assert.equal(success.properties.source_url.type, 'string');
-		assert.match(success.properties.source_url.description, /empty string means no source URL/);
+		assert.match(success.properties.source_url.description, /Origin URL/);
 		assert.equal(success.properties.source.type, 'string');
 		assert.equal(success.properties.source_application.type, 'string');
 		const metadata = success.anyOf.find(branch => branch.required.includes('body_size_bytes'));

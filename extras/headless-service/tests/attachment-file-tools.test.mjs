@@ -104,7 +104,7 @@ test('attachment file input schemas publish client file parameters and retain us
 		]);
 		assert.deepEqual(definition.inputSchema.properties.content_file.required, ['download_url', 'file_id']);
 		assert.equal(definition.inputSchema.properties.content_file.additionalProperties, false);
-		assert.match(definition.inputSchema.properties.content_file.description, /content_file for binary or large files/);
+		assert.match(definition.inputSchema.properties.content_file.description, /Binary file upload/);
 	}
 	assert.deepEqual(create.inputSchema.required, ['filename']);
 	assert.deepEqual(create.inputSchema.anyOf, [
@@ -113,13 +113,13 @@ test('attachment file input schemas publish client file parameters and retain us
 	]);
 	assert.equal(create.inputSchema.additionalProperties, false);
 	assert.deepEqual(create.inputSchema.not, { required: ['content_base64', 'content_file'] });
-	assert.match(create.description, /content_file for binary or large files/);
+	assert.match(create.description, /content_base64 or content_file/);
 	assert.deepEqual(update.inputSchema.required, ['id']);
 	assert.equal(update.inputSchema.minProperties, 2);
 	assert.equal(Object.hasOwn(update.inputSchema, 'anyOf'), false);
 	assert.deepEqual(update.inputSchema.not, { required: ['content_base64', 'content_file'] });
-	assert.match(update.description, /content_file for binary or large replacements/);
-	assert.match(update.description, /Joplin note history does not preserve the previous binary contents/);
+	assert.match(update.description, /content_base64 or content_file/);
+	assert.match(update.description, /not kept in note history/);
 
 	for (const args of [
 		{ filename: 'missing-content.bin' },

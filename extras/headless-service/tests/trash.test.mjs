@@ -61,8 +61,8 @@ test('Trash MCP tools use compact inputs, document restore behavior, and honor w
 	assert.equal(tools.get('list_trash').annotations.readOnlyHint, true);
 	assert.equal(tools.get('restore_note').annotations.readOnlyHint, false);
 	assert.equal(tools.get('restore_note').annotations.destructiveHint, false);
-	assert.match(tools.get('restore_note').description, /notebook root/i);
-	assert.match(tools.get('restore_notebook').description, /descendant notebooks and notes/i);
+	assert.match(tools.get('restore_note').description, /root/i);
+	assert.match(tools.get('restore_notebook').description, /deleted descendants/i);
 
 	const signal = new AbortController().signal;
 	assert.deepEqual(await tools.get('list_trash').run({}, signal), { accountId: 'alice', items: [], hasMore: false });

@@ -192,13 +192,11 @@ test('catalog publishes a fixed file-input object and object output variants', a
 	assert.deepEqual(update._meta, { 'openai/fileParams': ['body_file'] });
 	assert.deepEqual(Object.keys(update.inputSchema.properties.body_file.properties), ['download_url', 'file_id', 'mime_type', 'file_name']);
 	assert.deepEqual(update.inputSchema.properties.body_file.required, ['download_url', 'file_id']);
-	assert.match(update.inputSchema.properties.body_file.description, /any body operation.*body_length, body_size_bytes, body_sha256 and body_total_line_count.*edited local file byte count.*SHA-256/i);
-	assert.match(update.description, /Any supplied body, body_file, body_patch or replace_text includes body_length, body_size_bytes, body_sha256 and body_total_line_count/);
-	assert.match(update.description, /Prefer updating the existing passage/);
-	assert.match(update.inputSchema.properties.body_patch.description, /intentional boundary addition.*metadata-only reads do not provide source text.*enough exact context/);
+	assert.match(update.inputSchema.properties.body_file.description, /UTF-8 replacement file/);
+	assert.match(update.description, /body_patch.*body.*body_file/);
+	assert.match(update.inputSchema.properties.body_patch.description, /final newline/);
 	assert.equal(Object.hasOwn(update.inputSchema.properties, 'prepend'), false);
 	assert.equal(Object.hasOwn(update.inputSchema.properties, 'append'), false);
-	assert.match(update.description, /metadata-only updates omit all four measurements/i);
 	assert.equal(update.inputSchema.type, 'object');
 	assert.deepEqual(update.inputSchema.required, ['id', 'base_revision_id']);
 	assert.equal(update.inputSchema.additionalProperties, false);

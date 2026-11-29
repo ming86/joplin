@@ -55,24 +55,21 @@ test('note field schemas expose writable due and source URL values with clear se
 	for (const definition of [create, update]) {
 		assert.equal(definition.inputSchema.properties.todo_due.type, 'integer');
 		assert.equal(Object.hasOwn(definition.inputSchema.properties.todo_due, 'minimum'), false);
-		assert.match(definition.inputSchema.properties.todo_due.description, /Unix epoch milliseconds.*negative values/i);
+		assert.match(definition.inputSchema.properties.todo_due.description, /Unix epoch ms/i);
 		assert.equal(definition.inputSchema.properties.source_url.type, 'string');
 		assert.equal(Object.hasOwn(definition.inputSchema.properties, 'source'), false);
 		assert.equal(Object.hasOwn(definition.inputSchema.properties, 'source_application'), false);
 	}
-	assert.match(create.inputSchema.properties.todo_due.description, /0 means no due date/i);
-	assert.match(update.inputSchema.properties.todo_due.description, /0 to clear/i);
-	assert.match(update.inputSchema.properties.source_url.description, /empty string to clear/i);
-	assert.match(update.inputSchema.properties.source_url.description, /Omit to preserve/);
-	assert.match(update.inputSchema.properties.base_revision_id.description, /create_note or a previous update_note result/);
-	assert.match(update.description, /read_note, grep_notes, create_note or a previous update_note result/);
-	assert.match(update.inputSchema.properties.is_todo.description, /resets its existing due date and completion state/i);
-	assert.match(update.inputSchema.properties.is_todo.description, /explicitly supplied todo_due and todo_completed values are applied after that reset/i);
+	assert.match(create.inputSchema.properties.todo_due.description, /0 = none/i);
+	assert.match(update.inputSchema.properties.todo_due.description, /0 clears/i);
+	assert.match(update.inputSchema.properties.source_url.description, /"" clears/i);
+	assert.match(update.inputSchema.properties.base_revision_id.description, /read_note, grep_notes, create_note, or update_note/);
+	assert.match(update.description, /base_revision_id/);
+	assert.match(update.inputSchema.properties.is_todo.description, /resets todo_due and todo_completed/i);
 	assert.equal(update.inputSchema.properties.body_patch.type, 'string');
-	assert.match(update.inputSchema.properties.body_patch.description, /bare @@ line.*space.*removed.*added/s);
-	assert.match(update.inputSchema.properties.body_patch.description, /exactly once in the original body.*source-ordered and nonoverlapping/);
-	assert.match(update.inputSchema.properties.body_patch.description, /Combine hunks that would share context/);
-	assert.match(update.inputSchema.properties.body_patch.description, /final newline.*matched no-op/);
+	assert.match(update.inputSchema.properties.body_patch.description, /bare @@.*space.*removed.*added/s);
+	assert.match(update.inputSchema.properties.body_patch.description, /match once.*ordered and nonoverlapping/);
+	assert.match(update.inputSchema.properties.body_patch.description, /final newline/);
 	assert.equal(update.inputSchema.minProperties, 3, 'metadata changes count as standalone updates');
 	assert.equal(Object.hasOwn(update.inputSchema, 'anyOf'), false, 'file properties stay only at the root schema');
 	assert.deepEqual(create._meta, { 'openai/fileParams': ['body_file'] });

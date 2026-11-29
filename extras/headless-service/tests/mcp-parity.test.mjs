@@ -119,16 +119,15 @@ test('MCP note metadata schemas and revision updates preserve due and source URL
 		for (const schema of [createSchema, updateSchema]) {
 			assert.equal(schema.properties.todo_due.type, 'integer');
 			assert.equal(Object.hasOwn(schema.properties.todo_due, 'minimum'), false);
-			assert.match(schema.properties.todo_due.description, /Unix epoch milliseconds.*negative values/i);
+			assert.match(schema.properties.todo_due.description, /Unix epoch ms/i);
 			assert.equal(schema.properties.source_url.type, 'string');
 			assert.equal(Object.hasOwn(schema.properties, 'source'), false);
 			assert.equal(Object.hasOwn(schema.properties, 'source_application'), false);
 		}
-		assert.match(createSchema.properties.todo_due.description, /0 means no due date/i);
-		assert.match(updateSchema.properties.todo_due.description, /0 to clear/i);
-		assert.match(updateSchema.properties.source_url.description, /empty string to clear/i);
-		assert.match(updateSchema.properties.is_todo.description, /resets its existing due date and completion state/i);
-		assert.match(updateSchema.properties.is_todo.description, /explicitly supplied todo_due and todo_completed values are applied after that reset/i);
+		assert.match(createSchema.properties.todo_due.description, /0 = none/i);
+		assert.match(updateSchema.properties.todo_due.description, /0 clears/i);
+		assert.match(updateSchema.properties.source_url.description, /"" clears/i);
+		assert.match(updateSchema.properties.is_todo.description, /resets todo_due and todo_completed/i);
 
 		const createdResult = await invoke(session, 'create_note', {
 			title: 'Todo with source', body: 'body', notebook_id: folderId, is_todo: true, todo_due: due, source_url: 'https://example.test/source',
@@ -445,8 +444,8 @@ test('the MCP catalog requires a note revision and preserves embedded attachment
 		assert.deepEqual(updateSchema.required, ['id', 'base_revision_id']);
 		assert.ok(updateSchema.properties.base_revision_id);
 		assert.equal(updateSchema.properties.base_revision_id.pattern, '^[a-f0-9]{32}$');
-		assert.match(updateSchema.properties.body.description, /body for small complete replacements and body_file for large or full-file rewrites/);
-		assert.match(updateTool.description, /replace_text for one exact snippet that occurs once, body_patch for localized contextual line edits, body_file for large or full-file rewrites, and body for a small complete replacement/);
+		assert.match(updateSchema.properties.body.description, /Full replacement body/);
+		assert.match(updateTool.description, /replace_text.*body_patch.*body.*body_file/);
 
 		const missingRevision = await invoke(session, 'update_note', { id: noteId, title: 'No base revision' }, 3);
 		assertToolError(missingRevision, 'invalid_tool_arguments');

@@ -140,15 +140,18 @@ test('published non-file write-tool anyOf branches contain their complete closed
 			assert.deepEqual(schema.required, required, name);
 			assert.equal(schema.additionalProperties, false, name);
 			assert.equal(schema.anyOf.length, alternatives.length, name);
+			for (const [propertyName, property] of Object.entries(schema.properties)) {
+				assert.equal(typeof property.description, 'string', `${name}.${propertyName} description`);
+				assert.ok(property.description.length > 0, `${name}.${propertyName} description`);
+			}
 			for (const [index, alternativeRequired] of alternatives.entries()) {
 				const branch = schema.anyOf[index];
 				assert.equal(branch.type, 'object', name);
-				assert.deepEqual(branch.properties, schema.properties, name);
+				assert.deepEqual(Object.keys(branch.properties), Object.keys(schema.properties), name);
 				assert.deepEqual(branch.required, [...required, ...alternativeRequired], name);
 				assert.equal(branch.additionalProperties, false, name);
 				for (const [propertyName, property] of Object.entries(branch.properties)) {
-					assert.equal(typeof property.description, 'string', `${name}.${propertyName} description`);
-					assert.ok(property.description.length > 0, `${name}.${propertyName} description`);
+					assert.equal(Object.hasOwn(property, 'description'), false, `${name}.anyOf[${index}].${propertyName} omits duplicated description`);
 				}
 			}
 		}

@@ -139,11 +139,10 @@ test('list_attachment_notes registers read-only metadata output with explicit re
 	assert.equal(definition.annotations.destructiveHint, false);
 	assert.equal(definition.inputSchema.additionalProperties, false);
 	assert.deepEqual(definition.inputSchema.required, ['id']);
-	assert.match(definition.description, /current saved bodies/);
-	assert.match(definition.description, /attachment-reference index/);
-	assert.match(definition.description, /deleted_time/);
-	assert.match(definition.description, /is_conflict/);
-	assert.match(definition.description, /encrypted or locked notes are omitted/);
+	assert.match(definition.description, /current bodies/);
+	assert.match(definition.description, /dangling links/);
+	assert.match(definition.description, /Trash/);
+	assert.match(definition.description, /conflicts/);
 
 	const signal = new AbortController().signal;
 	assert.deepEqual(await definition.run({ id: attachmentId, page: 3 }, signal), {

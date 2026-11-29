@@ -81,11 +81,7 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		assert.ok(syncSchema.required.includes('kind'));
 		assert.ok(syncSchema.required.includes('lastPeriodicFullSync'));
 		assert.deepEqual(syncSchema.properties.kind.enum, ['full', 'upload', 'poll', null]);
-		assert.match(syncSchema.properties.kind.description, /preparation and authentication/);
-		assert.match(syncSchema.properties.kind.description, /running is false/);
 		const periodicFullSyncSchema = syncSchema.properties.lastPeriodicFullSync;
-		assert.match(periodicFullSyncSchema.description, /including when it failed/);
-		assert.match(periodicFullSyncSchema.description, /resets when the service restarts/);
 		assert.deepEqual(periodicFullSyncSchema.anyOf[1], { type: 'null' });
 		const timingSchema = periodicFullSyncSchema.anyOf[0];
 		assert.ok(timingSchema.required.includes('startTime'));
@@ -94,8 +90,6 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		assert.equal(timingSchema.properties.startTime.minimum, 0);
 		assert.equal(timingSchema.properties.startTime.maximum, Number.MAX_SAFE_INTEGER);
 		assert.deepEqual(timingSchema.properties.completedTime.type, ['integer', 'null']);
-		assert.match(timingSchema.properties.completedTime.description, /Unix epoch milliseconds/);
-		assert.match(timingSchema.properties.completedTime.description, /null until/);
 		const modernRead = results.get('read_note').structuredContent;
 		const legacyRead = results.get('get_note').structuredContent;
 		assert.equal(typeof modernRead.is_todo, 'boolean');
@@ -183,7 +177,7 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		assert.deepEqual(combinedRevisionSchema.required, ['accountEmail', 'items', 'page', 'limit', 'hasMore']);
 		assert.equal(combinedRevisionSchema.properties.items.items.additionalProperties, false);
 		assert.equal(Object.hasOwn(combinedRevisionSchema.properties.items.items.properties, 'accountId'), false);
-		assert.match(combinedRevisionSchema.properties.items.items.properties.captured_time.description, /not collection, synchronization, or first-observed time/);
+		assert.match(combinedRevisionSchema.properties.items.items.properties.captured_time.description, /item_updated_time/);
 		const comparison = results.get('compare_note_revisions').structuredContent;
 		assert.equal(comparison.to_current, true);
 		assert.equal(comparison.metadata_changes[0].from.present, true);

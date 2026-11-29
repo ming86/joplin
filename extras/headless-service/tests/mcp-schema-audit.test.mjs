@@ -319,9 +319,9 @@ test('dynamic instructions reflect allowWrites and semanticEnabled on both initi
 		},
 	};
 	for (const [options, expected, forbidden] of [
-		[{ allowWrites: false, semanticEnabled: false }, [/Read-only session/, /semantic search is not enabled/], [/Request user approval/, /unavailable until configured and implemented/]],
-		[{ allowWrites: true, allowAttachmentWrites: true, semanticEnabled: true }, [/Request user approval before mutating notes, notebooks, tags, or attachments/, /semantic_search_notes for ranked semantic chunks,/], [/Read-only session/, /not enabled/]],
-		[{ allowWrites: true, allowAttachmentWrites: false }, [/attachment mutations are disabled/, /when semantic search is configured/], [/Read-only session/]],
+		[{ allowWrites: false, semanticEnabled: false }, [/Read-only session/, /semantic search is disabled/], [/base_revision_id/, /Request user approval/, /unavailable until configured and implemented/]],
+		[{ allowWrites: true, allowAttachmentWrites: true, semanticEnabled: true }, [/base_revision_id/, /trailing newline/, /semantic_search_notes \(semantic chunks\)/], [/Read-only session/, /Request user approval/, /Local save is not sync confirmation/, /semantic search is disabled/]],
+		[{ allowWrites: true, allowAttachmentWrites: false }, [/Attachment writes are disabled/, /semantic chunks when enabled/], [/Read-only session/, /Request user approval/]],
 	]) {
 		const session = createMcpSession(service, { ...options, stateless: true });
 		try {

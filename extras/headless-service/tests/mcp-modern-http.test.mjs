@@ -93,7 +93,7 @@ test('modern HTTP discovers, lists, reads and saves through the account service 
 	const discover = await exchange(server, request(1, 'server/discover'));
 	assertComplete(discover, { expectIcons: true });
 	assert.equal(typeof discover.json.result.instructions, 'string');
-	assert.ok(discover.json.result.instructions.includes('Request user approval before mutating'));
+	assert.ok(discover.json.result.instructions.includes('base_revision_id'));
 	assert.ok(discover.json.result.supportedVersions.includes(version));
 	assert.deepEqual(discover.json.result.capabilities, { tools: {}, resources: {} });
 	const listed = await exchange(server, request(2, 'tools/list'));

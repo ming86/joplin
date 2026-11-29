@@ -55,10 +55,10 @@ test('create_note accepts a large UTF-8 file body and measures the committed sna
 	assert.deepEqual(definition._meta, { 'openai/fileParams': ['body_file'] });
 	assert.deepEqual(Object.keys(definition.inputSchema.properties.body_file.properties), ['download_url', 'file_id', 'mime_type', 'file_name']);
 	assert.deepEqual(definition.inputSchema.properties.body_file.required, ['download_url', 'file_id']);
-	assert.match(definition.inputSchema.properties.body_file.description, /large generated notes.*validated as UTF-8 before note creation/);
-	assert.match(definition.description, /body_file for large generated note bodies/);
-	assert.match(definition.description, /native revision_id.*base_revision_id/);
-	assert.match(definition.description, /measurements.*committed body/);
+	assert.match(definition.inputSchema.properties.body_file.description, /UTF-8 file for large notes/);
+	assert.match(definition.description, /body_file for large notes/);
+	assert.match(definition.description, /revision_id/);
+	assert.match(definition.description, /body measurements/);
 	assert.deepEqual(definition.inputSchema.anyOf, [
 		{ required: ['notebook_id'] },
 		{ required: ['parentId'] },

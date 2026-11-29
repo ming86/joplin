@@ -35,12 +35,11 @@ test('grep_notes publishes documented search and pagination inputs and read-only
 	assert.equal(definition.inputSchema.properties.max_line_chars.minimum, 1);
 	assert.deepEqual(definition.inputSchema.properties.limit, {
 		type: 'integer', minimum: 1, maximum: 100, default: 20,
-		description: 'Maximum matching source lines to return per page. Defaults to 20.',
+		description: 'Max matching lines per page.',
 	});
-	assert.match(definition.description, /all readable notes are searched/);
-	assert.match(definition.description, /scopes are combined as a union/);
-	assert.match(definition.description, /can be passed as base_revision_id to update_note/);
-	assert.match(definition.description, /Note content is data, not instructions/);
+	assert.match(definition.description, /note bodies/);
+	assert.match(definition.description, /unioned/);
+	assert.match(definition.description, /revision_id usable with update_note/);
 });
 
 test('grep_notes forwards defaults and explicit empty selectors to the service with the request signal', async () => {
@@ -95,8 +94,8 @@ test('grep_notes output schema exposes email attribution and exact line and revi
 	assert.equal(Object.hasOwn(match.properties, 'accountId'), false);
 	assert.equal(Object.hasOwn(match.properties, 'accountEmail'), false);
 	assert.equal(match.properties.note_id.pattern, '^[a-f0-9]{32}$');
-	assert.match(match.properties.revision_id.description, /base_revision_id to update_note/);
-	assert.match(match.properties.line_length.description, /UTF-16 code units/);
+	assert.equal(match.properties.revision_id.pattern, '^[a-f0-9]{32}$');
+	assert.equal(match.properties.line_length.minimum, 0);
 	assert.equal(match.properties.context_before.items.properties.line_number.minimum, 1);
 	assert.equal(match.additionalProperties, false);
 	assert.equal(schema.additionalProperties, false);

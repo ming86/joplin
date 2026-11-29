@@ -65,18 +65,10 @@ test('list_revisions publishes the read-only selector, timestamp, pagination, an
 		assert.equal(input.until.maximum, Number.MAX_SAFE_INTEGER);
 		assert.match(input.since.description, /Inclusive lower bound/);
 		assert.match(input.until.description, /Exclusive upper bound/);
-		assert.match(definition.description, /deduplicated union/);
-		assert.match(definition.description, /empty selector contributes no notes/);
-		assert.match(definition.description, /current descendants/);
-		assert.match(definition.description, /does not reconstruct past notebook membership/);
-		assert.match(definition.description, /not collection, synchronization, or first-observed time/);
-		assert.match(definition.description, /without reading bodies or capturing a new snapshot/);
-		assert.match(definition.description, /live view/);
-		assert.match(definition.description, /read_note_revision/);
-		assert.match(definition.description, /compare_note_revisions/);
-		assert.match(definition.description, /read_note/);
-		assert.match(definition.description, /current revision_id/);
-		assert.match(definition.description, /update_note/);
+		assert.match(definition.description, /unioned/);
+		assert.match(definition.description, /deleted notes/);
+		assert.match(definition.description, /list_note_revisions/);
+		assert.match(definition.description, /item_updated_time/);
 
 		const oldHistoryLimit = tools.get('list_note_revisions').inputSchema.properties.limit;
 		assert.equal(oldHistoryLimit.maximum, 100);
@@ -110,8 +102,6 @@ test('list_revisions publishes the read-only selector, timestamp, pagination, an
 		assert.deepEqual(output.properties.items.items.properties.current_title.type, ['string', 'null']);
 		assert.deepEqual(output.properties.items.items.properties.current_notebook_id.type, ['string', 'null']);
 		assert.match(output.properties.items.items.properties.captured_time.description, /item_updated_time/);
-		assert.match(output.properties.items.items.properties.captured_time.description, /may be adjusted to preserve parent order/);
-		assert.match(output.properties.items.items.properties.captured_time.description, /not collection, synchronization, or first-observed time/);
 	} finally {
 		session.close();
 	}

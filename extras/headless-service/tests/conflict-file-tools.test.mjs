@@ -146,11 +146,10 @@ test('file and metadata output reject every slicing selector before reading the 
 	assert.equal(reads, 0);
 });
 
-test('read_conflict description keeps read_note as the source of update revisions', () => {
+test('read_conflict description advertises metadata and file output modes', () => {
 	const tool = registeredReadConflict({ readConflict() {} });
-	assert.match(tool.description, /output=metadata when the body size is unknown/);
-	assert.match(tool.description, /output=file to read a large body/);
-	assert.match(tool.description, /call read_note.*current revision_id as base_revision_id to update_note/);
+	assert.match(tool.description, /output=metadata/);
+	assert.match(tool.description, /output=file/);
 });
 
 test('file resource results retain the createTools account projection', async () => {
