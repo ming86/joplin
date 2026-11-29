@@ -30,7 +30,7 @@
 			"name": "ENC[AES256_GCM,data:BXX6M9gdN/Yggju1WCxydQ==,iv:Rc8mVMszgoFrCeU7NAMQrB9f27OVwXHHoKR2BwqGMQ4=,tag:GpoCAFcXfGphR7OvMZzSbA==,type:str]",
 			"namespace_id": "ENC[AES256_GCM,data:LZ5J6A==,iv:sEuh77wqFJDrq9tdJMLgBLHHHgIegZN7UABcIaiZ5Y8=,tag:BkcbwtZobkJTMwTLnTY5hg==,type:str]",
 			"simple": {
-				"limit": "ENC[AES256_GCM,data:yK9d,iv:RxEa2u9jUGaM32IbxVspaaJ7CZe+VbZasJtsjmYAw7k=,tag:kP1etJOT6BCBwh6eHP0k9A==,type:int]",
+				"limit": "ENC[AES256_GCM,data:z5U=,iv:jHDLL+C8ZGioVceTdD4+kKDrG2ZwyZcnCUmUU3wbEtA=,tag:oOUrUBE3EDU3UyB3rTPgpA==,type:int]",
 				"period": "ENC[AES256_GCM,data:jWg=,iv:d7uKwGQ3O8wsDM28T8C3oj8qWGDG30DlXaVKABb+RNs=,tag:fMl3ia2+WLP229dFQbHLvQ==,type:int]"
 			}
 		}
@@ -50,8 +50,8 @@
 				"recipient": "age15spfhqw89pcyzysude6x3ml35vqty36d7qaae288apvfrpkww95s0n9567"
 			}
 		],
-		"lastmodified": "2026-10-31T01:50:33Z",
-		"mac": "ENC[AES256_GCM,data:OllMrP1cutjiHwFimssrH4bRGdxM0BHwpV5Po9X7eJ5SWOIGqm0/c1g6QsrdWywa6oWYy8ePRxRGAS9KwSSBiKmGCRWOPUQUZftAvh8CWr/Kk6gbFNx9t7YUMbLtUc+r7JRU9jUx2vFKet2j6cl4FQ0BHLjA77veGod3q8RKwvs=,iv:kNDVZW4qNzzc95QWyOifea4YWZ0vfQ7AbH+G8mMESCU=,tag:9N0+c1F5dBhwHzhVvP7gsg==,type:str]",
+		"lastmodified": "2026-11-28T15:25:03Z",
+		"mac": "ENC[AES256_GCM,data:63l4g9hBuVWkZDQksavhccJDqPBpemHgelS7NEFxBnKJoMT4T4x5zLijLJtWatcHpLjyqm2Oj4eHJpVGSTpQCXCbsyqkIp+rZ10lAqi+yGDTEV5XT5vgszKHh2LjKR1kioDX7iRnYo9pVmGI3Z5qHA9ysjDaZjP2bUDrSFa4CPo=,iv:qydQn2XoP/kJT/0X9QCP/pGPwsVvO3ZWwbcgr3jvKhc=,tag:k+9VP7wT+DALjRFvnlE3cg==,type:str]",
 		"unencrypted_suffix": "_unencrypted",
 		"version": "3.13.3"
 	}
