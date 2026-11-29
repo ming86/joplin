@@ -17,6 +17,13 @@ const REFRESH_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60;
 /** Successful refreshes slide the grant's inactivity expiry by the same 365 days. */
 const REFRESH_TOKEN_IDLE_TTL_SECONDS = REFRESH_TOKEN_TTL_SECONDS;
 
+/**
+ * Dynamic client registrations renew on token refresh only after half their TTL has elapsed.
+ * Doubling the 365-day idle refresh window (730 days) guarantees a live sliding grant never
+ * outlives its registration record; inactive registrations expire after up to 730 days.
+ */
+const CLIENT_REGISTRATION_TTL_SECONDS = 2 * REFRESH_TOKEN_IDLE_TTL_SECONDS;
+
 /** Return a plain-text error response with consistent non-cacheable security headers. */
 function plainError(status: number, message: string, extraHeaders?: HeadersInit): Response {
 	const headers = new Headers(extraHeaders);
@@ -108,7 +115,7 @@ function createProvider(env: Bindings): OAuthProvider<Env> {
 		accessTokenTTL: ACCESS_TOKEN_TTL_SECONDS,
 		refreshTokenTTL: REFRESH_TOKEN_TTL_SECONDS,
 		refreshTokenIdleTTL: REFRESH_TOKEN_IDLE_TTL_SECONDS,
-		clientRegistrationTTL: REFRESH_TOKEN_TTL_SECONDS,
+		clientRegistrationTTL: CLIENT_REGISTRATION_TTL_SECONDS,
 		// Avoid the library's default diagnostic messages, which may contain client data.
 		onError: ({ status, code, internal }) => {
 			log.warn('oauth_request_rejected', {

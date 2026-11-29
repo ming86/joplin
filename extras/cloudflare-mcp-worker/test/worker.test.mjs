@@ -167,8 +167,9 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 	const client = await registered.json();
 	const storedClient = await oauthKv.get(`client:${client.client_id}`, { type: 'json' });
 	const regNow = Math.floor(Date.now() / 1000);
-	assert.ok(storedClient.registrationExpiresAt >= regNow + REFRESH_TOKEN_TTL_SECONDS - 5);
-	assert.ok(storedClient.registrationExpiresAt <= regNow + REFRESH_TOKEN_TTL_SECONDS + 5);
+	const expectedClientTtlSeconds = 2 * REFRESH_TOKEN_TTL_SECONDS;
+	assert.ok(storedClient.registrationExpiresAt >= regNow + expectedClientTtlSeconds - 5);
+	assert.ok(storedClient.registrationExpiresAt <= regNow + expectedClientTtlSeconds + 5);
 
 	// Private-use OS URI scheme redirect (RFC 8252) and loopback warning copy on consent.
 	const nativeReg = await send('/register', {
