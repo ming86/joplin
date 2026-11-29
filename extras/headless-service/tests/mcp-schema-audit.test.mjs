@@ -254,6 +254,8 @@ test('error normalization maps clip_notebook_unavailable and attachment file err
 		async updateNotebook() { throw new ServiceError('clip_notebook_unavailable'); },
 		async restoreNote() { throw new ServiceError('trash_item_not_deleted', false, 'private text'); },
 		async grepNotes() { throw new ServiceError('note_unavailable', false, 'private text'); },
+		async readNoteWithRevision() { throw new ServiceError('request_cancelled', false, 'private text'); },
+		async search() { throw new ServiceError('semantic_query_syntax_not_supported'); },
 		async createAttachment() { throw new ServiceError('note_file_unsafe_url'); },
 		async updateAttachment() { throw new ServiceError('note_file_download_failed'); },
 	};
@@ -291,6 +293,18 @@ test('error normalization maps clip_notebook_unavailable and attachment file err
 		})).result.content[0].text).error;
 		assert.equal(attUpdateErr.code, 'attachment_file_download_failed');
 		assert.match(attUpdateErr.message, /attachment file/i);
+
+		const readCancelErr = JSON.parse((await session.handle({
+			jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'read_note', arguments: { id: noteId } },
+		})).result.content[0].text).error;
+		assert.equal(readCancelErr.code, 'request_cancelled');
+		assert.match(readCancelErr.message, /cancelled/i);
+
+		const searchSyntaxErr = JSON.parse((await session.handle({
+			jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'search_notes', arguments: { query: 'tag:x', mode: 'semantic' } },
+		})).result.content[0].text).error;
+		assert.equal(searchSyntaxErr.code, 'semantic_query_syntax_not_supported');
+		assert.match(searchSyntaxErr.message, /plain text/i);
 	} finally {
 		console.error = originalError;
 		session.close();
@@ -342,6 +356,11 @@ test('dynamic instructions reflect allowWrites and semanticEnabled on both initi
 			jsonrpc: '2.0', id: 11, method: 'resources/read', params: { uri: `joplin-resource://${'0'.repeat(32)}/missing.bin`, _meta: modernMeta },
 		});
 		assert.equal(missing.error.code, -32002);
+
+		const wrongName = await session.handle({
+			jsonrpc: '2.0', id: 13, method: 'resources/read', params: { uri: `joplin-resource://${resourceId}/other.png`, _meta: modernMeta },
+		});
+		assert.equal(wrongName.error.code, -32002);
 
 		const malformed = await session.handle({
 			jsonrpc: '2.0', id: 12, method: 'resources/read', params: { uri: 'joplin-resource://not-hex/photo.png', _meta: modernMeta },

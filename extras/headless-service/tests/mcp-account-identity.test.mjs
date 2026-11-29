@@ -137,29 +137,48 @@ test('logs failed auxiliary status lookup while preserving the successful result
 	} finally { console.error = original; }
 });
 
-test('forwards AbortSignal to status and caches explicit null emails briefly', async () => {
+test('detaches shared status lookup from single-caller aborts and caches explicit null emails briefly', async () => {
 	let calls = 0;
-	let receivedSignal;
+	let finish;
 	let time = 1_000;
 	const service = {
-		async status(signal) {
+		status() {
 			calls++;
-			receivedSignal = signal;
-			return { accountEmail: calls === 1 ? null : accountEmail };
+			if (calls === 1) return new Promise(resolve => { finish = resolve; });
+			return Promise.resolve({ accountEmail: calls === 2 ? null : accountEmail });
 		},
 	};
-	const controller = new AbortController();
+	const firstController = new AbortController();
+	const secondController = new AbortController();
 	const present = createAccountResultPresenter(service, { nullCacheTtlMs: 5_000, now: () => time });
-	assert.deepEqual(await present('read_note', { accountId }, controller.signal), { accountEmail: null });
-	assert.equal(receivedSignal, controller.signal);
+	const first = present('read_note', { accountId }, firstController.signal);
+	const second = present('read_attachment', { accountId }, secondController.signal);
+	await Promise.resolve();
 	assert.equal(calls, 1);
+	// Aborting the first caller returns null for it without cancelling the shared lookup for concurrent callers.
+	firstController.abort();
+	assert.deepEqual(await first, { accountEmail: null });
+	finish({ accountEmail });
+	assert.deepEqual(await second, { accountEmail });
+	assert.equal(calls, 1);
+
 	// Explicit null stays cached until the TTL expires.
+	let nullCalls = 0;
+	const nullService = {
+		async status() {
+			nullCalls++;
+			return { accountEmail: nullCalls === 1 ? null : accountEmail };
+		},
+	};
+	const nullPresent = createAccountResultPresenter(nullService, { nullCacheTtlMs: 5_000, now: () => time });
+	assert.deepEqual(await nullPresent('read_note', { accountId }), { accountEmail: null });
+	assert.equal(nullCalls, 1);
 	time += 4_999;
-	assert.deepEqual(await present('read_note', { accountId }, controller.signal), { accountEmail: null });
-	assert.equal(calls, 1);
+	assert.deepEqual(await nullPresent('read_note', { accountId }), { accountEmail: null });
+	assert.equal(nullCalls, 1);
 	time += 1;
-	assert.deepEqual(await present('read_note', { accountId }, controller.signal), { accountEmail });
-	assert.equal(calls, 2);
+	assert.deepEqual(await nullPresent('read_note', { accountId }), { accountEmail });
+	assert.equal(nullCalls, 2);
 });
 
 test('output schemas describe nullable emails only where results carry account identity', () => {

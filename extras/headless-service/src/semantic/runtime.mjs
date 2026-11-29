@@ -21,7 +21,7 @@ export async function openMcpRuntime(filename, { background = true, transport = 
 	const loaded = loadMcpConfig(filename, { transport });
 	logMcpStartupSettings({ allowWrites: loaded.allowWrites, allowAttachmentWrites: loaded.allowWrites && loaded.allowAttachmentWrites });
 	const config = loaded.semanticConfig;
-	if (config === undefined || config.enabled === false) return { ...loaded, close: async () => {} };
+	if (config === undefined || config.enabled === false) return { ...loaded, semanticEnabled: false, close: async () => {} };
 	requireValue(config && config.enabled === true && Object.keys(config).every(key => ['enabled', 'sqliteModule', 'keyFile', 'embedding', 'chunks', 'pollMs', 'batchSize', 'rebuild'].includes(key)), 'invalid_semantic_configuration');
 	requireValue(config.embedding && Object.keys(config.embedding).every(key => ['protocol', 'baseUrl', 'model', 'remoteProcessing', 'allowInsecureHttp', 'apiKeyFile', 'space', 'timeoutMs', 'maxBatch'].includes(key)), 'invalid_embedding_configuration');
 	requireValue(config.rebuild === undefined || typeof config.rebuild === 'boolean');
@@ -65,5 +65,5 @@ export async function openMcpRuntime(filename, { background = true, transport = 
 		};
 	}
 	const registry = createAccountRegistry([account], { makeSemanticBackend: () => engine });
-	return { ...loaded, service: registry.forPrincipal('local-stdio', account.id), engine, close };
+	return { ...loaded, service: registry.forPrincipal('local-stdio', account.id), engine, semanticEnabled: engine.status().state !== 'unavailable', close };
 }

@@ -193,8 +193,10 @@ export function createMcpSession(service, { allowWrites = false, allowAttachment
 				active.set(id, context);
 				try {
 					const attachment = await service.readAttachment(match[1], controller.signal, payloadContext.responsePayload);
+					const canonicalUri = `joplin-resource://${attachment.id}/${encodeURIComponent(attachment.filename)}`;
+					if (params.uri !== canonicalUri) return rpcError(id, -32002, 'Resource unavailable');
 					const mimeType = typeof attachment.mime === 'string' && attachment.mime ? attachment.mime : 'application/octet-stream';
-					const result = { contents: [{ uri: params.uri, mimeType, blob: attachment.contentBase64 }] };
+					const result = { contents: [{ uri: canonicalUri, mimeType, blob: attachment.contentBase64 }] };
 					return modern && context.cancelled ? null : success(id, completeResult({ ...result, ...(modern ? { ttlMs: 0, cacheScope: 'private' } : {}) }, version));
 				} catch (error) {
 					if (modern && context.cancelled) return null;

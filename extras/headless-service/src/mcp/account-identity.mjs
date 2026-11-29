@@ -34,6 +34,20 @@ function presentRecord(value, accountEmail) {
 /** Default short cache duration when the backend explicitly reports no profile email. */
 const defaultNullCacheTtlMs = 5_000;
 
+/** Wait for a shared lookup while letting one caller exit early if its signal aborts. */
+function awaitWithSignal(promise, signal) {
+	if (!signal) return promise;
+	if (signal.aborted) return Promise.resolve(null);
+	return new Promise((resolve, reject) => {
+		const onAbort = () => resolve(null);
+		signal.addEventListener('abort', onAbort, { once: true });
+		promise.then(
+			value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+			error => { signal.removeEventListener('abort', onAbort); reject(error); },
+		);
+	});
+}
+
 /**
  * Present public MCP account identities using the authenticated Joplin profile email.
  * Missing status support, unavailable email, and failed auxiliary lookups yield null;
@@ -56,7 +70,8 @@ export function createAccountResultPresenter(service, { nullCacheTtlMs = default
 		if (typeof service.status !== 'function') return null;
 		if (signal?.aborted) return null;
 		if (!identity.pending) {
-			identity.pending = Promise.resolve().then(() => service.status(signal))
+			// Detach the shared lookup from individual caller abort signals so one cancelled call cannot poison concurrent callers.
+			identity.pending = Promise.resolve().then(() => service.status())
 				.then(status => {
 					const email = profileEmail(status);
 					if (email !== null) {
@@ -73,7 +88,7 @@ export function createAccountResultPresenter(service, { nullCacheTtlMs = default
 				})
 				.finally(() => { identity.pending = null; });
 		}
-		return identity.pending;
+		return awaitWithSignal(identity.pending, signal);
 	}
 
 	/** Project only catalog-defined account records; status retains its diagnostic binding ID. */

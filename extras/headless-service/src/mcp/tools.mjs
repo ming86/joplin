@@ -160,6 +160,8 @@ const generalErrorMessages = new Map([
 	['invalid_query', 'The search query must not be blank.'],
 	['invalid_search_mode', 'Search mode must be keyword, semantic, or hybrid.'],
 	['notebook_filter_requires_semantic_engine', 'notebookId filtering in search_notes requires an available semantic engine.'],
+	['semantic_query_syntax_not_supported', 'Semantic and hybrid search require plain text without Joplin filter syntax.'],
+	['semantic_pagination_not_supported', 'Semantic and hybrid search support page 1 only.'],
 	['semantic_scope_conflict', 'notebook_id and tag_id are mutually exclusive.'],
 	['semantic_unavailable', 'Semantic search is not enabled or available on this server.'],
 	['invalid_relevance', 'Relevance must be strict, normal, or loose.'],
@@ -848,17 +850,18 @@ Each source sequence must match exactly once in the original body, and hunks mus
 					[code, safeMessage] = attachmentFileErrorMap.get(code);
 				} else if (known && code === 'resource_capacity_exceeded') {
 					safeMessage = error.message;
-				} else if (known && (revisionToolNames.has(name)
-					|| (name === 'create_note' && (code.startsWith('note_file_') || code === 'invalid_note_file_input')))) {
-					safeMessage = revisionErrorMessages.get(code);
-				} else if (known && conflictToolNames.has(name)) {
-					safeMessage = conflictErrorMessages.get(code);
-				} else if (known && grepToolNames.has(name)) {
-					safeMessage = grepErrorMessages.get(code);
-				} else if (known && code === 'validation_error' && error.message !== error.code) {
-					safeMessage = error.message;
 				} else if (known) {
-					safeMessage = generalErrorMessages.get(code);
+					if (revisionToolNames.has(name)
+						|| (name === 'create_note' && (code.startsWith('note_file_') || code === 'invalid_note_file_input'))) {
+						safeMessage = revisionErrorMessages.get(code);
+					} else if (conflictToolNames.has(name)) {
+						safeMessage = conflictErrorMessages.get(code);
+					} else if (grepToolNames.has(name)) {
+						safeMessage = grepErrorMessages.get(code);
+					} else if (code === 'validation_error' && error.message !== error.code) {
+						safeMessage = error.message;
+					}
+					safeMessage ??= generalErrorMessages.get(code);
 				}
 				return toolResult({ error: {
 					code,
