@@ -176,7 +176,7 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({
 			client_name: 'Native MCP App',
-			redirect_uris: ['com.example.mcp:/oauth/callback', 'http://127.0.0.1:8787/callback'],
+			redirect_uris: ['com.example.mcp:/oauth/callback', 'evilapp://claude.ai/callback', 'http://127.0.0.1:8787/callback'],
 			token_endpoint_auth_method: 'none',
 			grant_types: ['authorization_code', 'refresh_token'],
 			response_types: ['code'],
@@ -197,10 +197,28 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 		code_challenge_method: 'S256',
 	})}`);
 	assert.equal(nativePage.status, 200, await nativePage.clone().text());
-	assert.match(await nativePage.text(), /com\.example\.mcp:\/oauth\/callback/);
+	const nativeHtml = await nativePage.text();
+	assert.match(nativeHtml, /<strong>com\.example\.mcp:\/oauth\/callback<\/strong>/);
+	assert.match(nativeHtml, /custom app URI on this device/);
 	assert.equal(nativePage.headers.get('X-Content-Type-Options'), 'nosniff');
 	assert.equal(nativePage.headers.get('Referrer-Policy'), 'no-referrer');
-	assert.equal(nativePage.headers.get('Content-Security-Policy'), "default-src 'none'; form-action 'self'; frame-ancestors 'none'");
+	assert.equal(nativePage.headers.get('Content-Security-Policy'), "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+
+	// Authority-style custom schemes must display their full URI so they cannot spoof HTTPS domains.
+	const authoritySchemePage = await send(`/authorize?${new URLSearchParams({
+		client_id: nativeClient.client_id,
+		redirect_uri: 'evilapp://claude.ai/callback',
+		response_type: 'code',
+		state: 'authority-scheme-state',
+		scope: 'mcp',
+		resource: `${PUBLIC_URL}/mcp`,
+		code_challenge: codeChallenge,
+		code_challenge_method: 'S256',
+	})}`);
+	assert.equal(authoritySchemePage.status, 200, await authoritySchemePage.clone().text());
+	const authoritySchemeHtml = await authoritySchemePage.text();
+	assert.match(authoritySchemeHtml, /<strong>evilapp:\/\/claude\.ai\/callback<\/strong>/);
+	assert.match(authoritySchemeHtml, /custom app URI on this device/);
 
 	const loopbackPage = await send(`/authorize?${new URLSearchParams({
 		client_id: nativeClient.client_id,

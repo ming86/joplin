@@ -159,7 +159,7 @@ export async function mcpForwarder(request: Request, env: Pick<Env, 'JOPLIN_MCP'
 		}
 		if (upstream.status === 401) {
 			// Sidecar bearer drift is a gateway failure, not an OAuth client token failure.
-			await upstream.body?.cancel();
+			await upstream.body?.cancel().catch(() => {});
 			return errorResponse(502, 'upstream_unavailable');
 		}
 		return forwardedResponse(upstream);

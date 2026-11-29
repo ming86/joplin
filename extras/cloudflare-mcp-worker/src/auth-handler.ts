@@ -24,10 +24,22 @@ function escapeHtml(value: string): string {
 
 /** Show the client and destination before allowing it to start Google sign-in. */
 function consentPage(details: ConsentDescription, handle: string): string {
+	let isWebRedirect = false;
+	try {
+		const protocol = new URL(details.redirectUri).protocol;
+		isWebRedirect = protocol === 'https:' || protocol === 'http:';
+	} catch {
+		isWebRedirect = false;
+	}
+	// Authority-style custom schemes (e.g. evilapp://claude.ai/cb) have redirectHost stripped to hostname; show full URI.
+	const destination = isWebRedirect ? details.redirectHost : details.redirectUri;
+	const destinationNote = isWebRedirect
+		? (details.redirectIsLoopback ? ' (a local app on this device; any process on this device could receive the callback)' : '')
+		: ' (a custom app URI on this device; any app registered for this scheme could receive the callback)';
 	return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect to Joplin</title><body><main>
 <h1>Connect to Joplin</h1><p><strong>${escapeHtml(details.clientName)}</strong> is requesting access to your Joplin MCP tools.</p>
 ${details.clientDomain ? `<p>Client domain: ${escapeHtml(details.clientDomain)}</p>` : ''}
-<p>Permissions: ${MCP_SCOPE}</p><p>Return destination: <strong>${escapeHtml(details.redirectHost)}</strong>${details.redirectIsLoopback ? ' (a local app on this device; any process on this device could receive the callback)' : ''}</p>
+<p>Permissions: ${MCP_SCOPE}</p><p>Return destination: <strong>${escapeHtml(destination)}</strong>${destinationNote}</p>
 <p>Continue only if you started this connection and trust this client. You will sign in with Google next.</p>
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escapeHtml(handle)}"><button name="decision" value="approve">Continue with Google</button> <button name="decision" value="deny">Cancel</button></form>
 </main></body></html>`;
@@ -68,7 +80,8 @@ async function authorize(request: Request, env: Env): Promise<Response> {
 	const details = await env.OAUTH_PROVIDER.describeConsent(authRequest);
 	const consent = await env.OAUTH_PROVIDER.beginConsent(authRequest);
 	consent.headers.set('Content-Type', 'text/html; charset=utf-8');
-	consent.headers.set('Content-Security-Policy', "default-src 'none'; form-action 'self'; frame-ancestors 'none'");
+	// Omit form-action: Chromium enforces it across 302 form redirects to Google and client redirect_uris.
+	consent.headers.set('Content-Security-Policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
 	consent.headers.set('Referrer-Policy', 'no-referrer');
 	consent.headers.set('X-Content-Type-Options', 'nosniff');
 	return new Response(consentPage(details, consent.handle), { headers: consent.headers });
@@ -140,7 +153,7 @@ async function googleCallback(request: Request, env: Env): Promise<Response> {
 		return failure(502, 'Google sign-in is unavailable. Start the connection again.', resumed.headers);
 	}
 	if (!tokenResponse.ok) {
-		await tokenResponse.body?.cancel();
+		await tokenResponse.body?.cancel().catch(() => {});
 		log.warn('google_token_exchange_rejected', { status: tokenResponse.status });
 		return failure(tokenResponse.status >= 500 ? 502 : 400, 'Google sign-in failed. Start the connection again.', resumed.headers);
 	}
