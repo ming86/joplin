@@ -9,6 +9,7 @@ const tokenFile = (file, kind) => ({ path: absolute(file), kind });
 
 // Trusted operator configuration only. No request can supply a worker path, key,
 // account selector or downstream URL. Read no DB and obtain no unlock key here.
+/** Load one private operator definition and its account-owned storage and secret paths. */
 export function loadAccountDefinition(filename) {
 	filename = absolute(filename);
 	const c = object(privateJson(filename), ['id', 'accountConfigFile', 'core', 'web', 'clipper', 'mcp', 'startupTimeoutMs']); accountId(c.id);
@@ -27,6 +28,7 @@ export function loadAccountDefinition(filename) {
 		secrets.push(tokenFile(ac.semantic.keyFile, 'key'));
 		requireValue(ac.semantic.rebuild !== true, 'fleet_automatic_rebuild_forbidden');
 	}
+	if (ac.semantic?.embedding?.apiKeyFile) secrets.push(tokenFile(ac.semantic.embedding.apiKeyFile, 'embedding'));
 	if (c.web) {
 		object(c.web, ['webTokenFile', 'namespace', 'port', 'publicOrigin', 'markdownModule', 'sessionMs']); identifier(c.web.namespace);
 		ports.push(portNumber(c.web.port)); webOrigin(c.web.publicOrigin);
@@ -46,6 +48,7 @@ export function loadAccountDefinition(filename) {
 	for (const secret of secrets) requireValue(!overlaps(profile, canonical(secret.path)), 'secret_outside_profile_required');
 	return { ...c, filename, core, account: ac, ports, secrets, profile, semanticPath };
 }
+/** Load the fixed Linux fleet and reject cross-account storage, port and credential-path collisions. */
 export function loadFleetConfig(filename) {
 	requireValue(process.platform === 'linux', 'fleet_linux_required');
 	const c = object(privateJson(filename), ['runtimeDir', 'stateDir', 'accounts', 'restartLimit']);
@@ -65,7 +68,12 @@ export function loadFleetConfig(filename) {
 		const ref = a.account.semanticKeyRef ?? `${a.id}/semantic`; requireValue(!keyRefs.has(ref), 'duplicate_account_key_reference'); keyRefs.add(ref);
 		for (const other of accounts) {
 			if (other === a) continue;
-			requireValue(!overlaps(a.profile, other.profile) && !overlaps(a.profile, other.semanticPath), 'overlapping_account_storage');
+			requireValue(!overlaps(a.profile, other.profile) && !overlaps(a.profile, other.semanticPath) && !overlaps(a.semanticPath, other.semanticPath), 'overlapping_account_storage');
+		}
+		for (const secret of a.secrets) {
+			const secretPath = canonical(secret.path);
+			for (const other of accounts) requireValue(!overlaps(secretPath, other.profile), 'secret_outside_profile_required');
+			for (const control of [canonical(c.runtimeDir), canonical(c.stateDir)]) requireValue(!overlaps(secretPath, control), 'control_storage_overlap');
 		}
 		for (const control of [canonical(c.runtimeDir), canonical(c.stateDir)]) requireValue(!overlaps(a.profile, control) && !overlaps(a.semanticPath, control), 'control_storage_overlap');
 	}
@@ -73,19 +81,22 @@ export function loadFleetConfig(filename) {
 }
 // Missing/unreadable unlock material affects that account, not every account.
 // Check all presently readable credentials and active generations on every start.
-export function secretHashes(account) {
-	return account.secrets.map(s => {
-		let text = privateText(s.path, 4096).trim();
-		requireValue(s.kind === 'key' ? /^[a-fA-F0-9]{64}$/.test(text) : /^[A-Za-z0-9_-]{32,256}$/.test(text), 'invalid_account_secret');
-		if (s.kind === 'key') text = text.toLowerCase();
-		return createHash('sha256').update(text).digest('hex');
-	});
+/** Hash one validated credential without retaining its plaintext. Embedding keys may use provider-specific syntax. */
+function secretHash(secret) {
+	let text = privateText(secret.path, secret.kind === 'embedding' ? 8192 : 4096).trim();
+	requireValue(secret.kind === 'key' ? /^[a-fA-F0-9]{64}$/.test(text) : secret.kind === 'embedding' ? text.length > 0 : /^[A-Za-z0-9_-]{32,256}$/.test(text), 'invalid_account_secret');
+	if (secret.kind === 'key') text = text.toLowerCase();
+	return createHash('sha256').update(text).digest('hex');
 }
+/** Hash every secret required by the candidate account, failing on invalid or unreadable material. */
+export function secretHashes(account) { return account.secrets.map(secretHash); }
+/** Reject credential reuse against every readable peer secret and each active worker generation. */
 export function checkSecrets(candidate, accounts, active = new Map()) {
 	const own = secretHashes(candidate); requireValue(new Set(own).size === own.length, 'reused_account_secret');
 	for (const other of accounts) {
 		if (other.id === candidate.id) continue;
-		let configured = []; try { configured = secretHashes(other); } catch {}
+		const configured = [];
+		for (const secret of other.secrets) { try { configured.push(secretHash(secret)); } catch {} }
 		const occupied = new Set([...(active.get(other.id) ?? []), ...configured]);
 		requireValue(!own.some(h => occupied.has(h)), 'reused_account_secret');
 	}

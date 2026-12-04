@@ -3,9 +3,10 @@ import { loadFleetConfig } from './src/fleet/config.mjs';
 import { startFleet } from './src/fleet/supervisor.mjs';
 import { safeCode } from './src/fleet/files.mjs';
 import { requireValue } from './src/errors.mjs';
+process.umask(0o077);
 let fleet, stop;
 const stopped = new Promise(resolve => { stop = resolve; });
-process.once('SIGTERM', stop); process.once('SIGINT', stop);
+process.on('SIGTERM', stop); process.on('SIGINT', stop);
 try {
 	requireValue(process.argv.length === 3, 'usage_node_fleet_mjs_config');
 	fleet = await startFleet(loadFleetConfig(process.argv[2]));

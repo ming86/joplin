@@ -43,15 +43,18 @@ export async function requireUnusedPort(port) {
 	});
 	if (occupied) throw new ServiceError('account_port_already_in_use');
 }
+/** Wait for authenticated readiness; authorization failures and cancellation stop startup immediately. */
 export async function waitForCore(core, account, timeoutMs, signal) {
 	const end = Date.now() + timeoutMs;
 	while (Date.now() < end) {
 		if (signal.aborted) throw new ServiceError('account_start_cancelled');
 		if (core.exited) throw new ServiceError('core_start_failed');
 		if (core.ready) {
-			try { await account.listNotebooks({ limit: 1 }, AbortSignal.any([signal, AbortSignal.timeout(1000)])); return; } catch {}
+			try { await account.listNotebooks({ limit: 1 }, AbortSignal.any([signal, AbortSignal.timeout(1000)])); return; }
+			catch (error) { if (error.code === 'backend_authorization_failed') throw error; }
 		}
-		await delay(100, undefined, { signal });
+		try { await delay(100, undefined, { signal }); }
+		catch (error) { if (error.name === 'AbortError') throw new ServiceError('account_start_cancelled'); throw error; }
 	}
 	throw new ServiceError('core_start_timeout');
 }

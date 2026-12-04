@@ -69,18 +69,34 @@ export async function startMcpSocket({ socketPath: filename, token, service, all
 	const noteFileResources = createNoteFileResources({ payloadCapacity });
 	const server = await listenPrivateSocket(filename, async socket => {
 		const hello = await firstLine(socket, { maxBytes: 512 });
-		if (!hello || Object.keys(hello).length !== 1 || typeof hello.token !== 'string' || hello.token.length > 256 || !timingSafeEqual(digest(hello.token), expected)) { socket.end('{"authenticated":false}\n'); return; }
+		if (socket.destroyed) return;
+		if (!hello || Object.keys(hello).length !== 1 || typeof hello.token !== 'string' || hello.token.length > 256 || !timingSafeEqual(digest(hello.token), expected)) { closeSocket(socket, '{"authenticated":false}\n'); return; }
 		socket.write('{"authenticated":true}\n');
 		const transport = serveStdio(createMcpSession(service, { allowWrites, allowAttachmentWrites, semanticEnabled, payloadCapacity, noteFileResources }), { input: socket, output: socket, payloadCapacity });
 		transports.add(transport);
 		socket.once('close', () => { void transport.close(); });
-		transport.done.then(() => { transports.delete(transport); socket.end(); }); socket.resume();
+		transport.done.then(() => { transports.delete(transport); closeSocket(socket); }); socket.resume();
 	});
 	return { async close() { const closing = [...transports].map(t => t.close()); await server.close(); await Promise.allSettled(closing); noteFileResources.close(); } };
 }
+/** Flush a final response, then close both halves even when the peer keeps its write side open. */
+export function closeSocket(socket, payload) {
+	const timer = setTimeout(() => socket.destroy(), 1000); timer.unref();
+	socket.once('close', () => clearTimeout(timer));
+	socket.end(payload, () => socket.destroy());
+}
+/** Connect only to an owner-only Unix socket in a private directory, with a bounded connection wait. */
 export async function connectPrivateSocket(filename) {
-	socketPath(filename);
+	socketPath(filename); privateDirectory(path.dirname(filename), false);
+	const stat = fs.lstatSync(filename);
+	requireValue(stat.isSocket() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0 && stat.uid === process.getuid(), 'private_socket_required');
 	const socket = net.connect(filename); socket.on('error', () => {});
-	await new Promise((resolve, reject) => { socket.once('connect', resolve); socket.once('error', reject); });
+	await new Promise((resolve, reject) => {
+		const clean = () => { clearTimeout(timer); socket.removeListener('connect', connected); socket.removeListener('error', failed); };
+		const connected = () => { clean(); resolve(); };
+		const failed = error => { clean(); socket.destroy(); reject(error); };
+		const timer = setTimeout(() => failed(new ServiceError('socket_connect_timeout')), 5000);
+		socket.once('connect', connected); socket.once('error', failed);
+	});
 	return socket;
 }

@@ -1,17 +1,65 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { fixture, running, until, login, web, clip, write, sharedId, folderId } from './fleet/fixtures.mjs';
 import { loadFleetConfig, checkSecrets } from '../src/fleet/config.mjs';
-import { connectPrivateSocket, firstLine } from '../src/fleet/socket.mjs';
-import { childEnvironment } from '../src/fleet/process.mjs';
+import { connectPrivateSocket, firstLine, listenPrivateSocket, closeSocket } from '../src/fleet/socket.mjs';
+import { childEnvironment, waitForCore } from '../src/fleet/process.mjs';
+import { canonical, writeJson } from '../src/fleet/files.mjs';
+import { ServiceError } from '../src/errors.mjs';
 import { StdioTestClient } from '../scripts/lib/stdio-client.mjs';
 const connectEntry=fileURLToPath(new URL('../mcp-connect.mjs',import.meta.url));
 async function mcp(t,a,connection=a.connection){const c=new StdioTestClient(connection,connectEntry,{timeoutMs:5000});t.after(()=>c.close());await c.initialize();return c;}
+
+/** Create owner-only synthetic files without requiring a Linux fleet startup. */
+function privateFixture(t) {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jf-'));fs.chmodSync(dir,0o700);
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;
+}
+
+test('fleet: an unreadable peer secret does not hide reuse of another credential', t=>{
+ const dir=privateFixture(t),candidate=path.join(dir,'candidate'),shared=path.join(dir,'shared');
+ write(candidate,'A'.repeat(64));write(shared,'A'.repeat(64));
+ const a={id:'alice',secrets:[{path:candidate,kind:'token'}]};
+ const b={id:'bob',secrets:[{path:path.join(dir,'missing'),kind:'key'},{path:shared,kind:'token'}]};
+ assert.throws(()=>checkSecrets(a,[a,b]),/reused_account_secret/);
+ b.secrets[1].kind='embedding';write(shared,'B'.repeat(64));assert.equal(checkSecrets(a,[a,b]).length,1);
+ write(shared,'A'.repeat(64));assert.throws(()=>checkSecrets(a,[a,b]),/reused_account_secret/);
+});
+
+test('fleet: atomic JSON writes ignore stale PID temp files and canonical paths reject dangling symlinks', t=>{
+ const dir=privateFixture(t),file=path.join(dir,'access.json'),stale=`${file}.${process.pid}.tmp`;
+ write(stale,'stale');writeJson(file,{version:1});writeJson(file,{version:2});
+ assert.deepEqual(JSON.parse(fs.readFileSync(file)),{version:2});assert.equal(fs.readFileSync(stale,'utf8'),'stale');
+ assert.deepEqual(fs.readdirSync(dir).sort(),['access.json',path.basename(stale)].sort());
+ const link=path.join(dir,'dangling');fs.symlinkSync(path.join(dir,'absent'),link);
+ assert.throws(()=>canonical(link));assert.equal(canonical(path.join(dir,'new','file')),path.join(fs.realpathSync(dir),'new','file'));
+});
+
+test('fleet: socket replies destroy half-open peers and connections reject non-private socket paths', async t=>{
+ const dir=privateFixture(t),file=path.join(dir,'control.sock');let accepted,closed;
+ const server=await listenPrivateSocket(file,socket=>{if(!accepted){accepted=socket;closed=once(socket,'close');}closeSocket(socket,'{"ok":true}\n');});
+ t.after(()=>server.close());
+ const client=net.connect({path:file,allowHalfOpen:true});client.on('error',()=>{});t.after(()=>client.destroy());
+ const reply=firstLine(client);assert.deepEqual(await reply,{ok:true});await closed;assert.equal(accepted.destroyed,true);
+ fs.chmodSync(file,0o666);await assert.rejects(connectPrivateSocket(file),/private_socket_required/);fs.chmodSync(file,0o600);
+ const link=path.join(dir,'alias.sock');fs.symlinkSync(file,link);await assert.rejects(connectPrivateSocket(link),/private_socket_required/);
+ fs.chmodSync(dir,0o755);await assert.rejects(connectPrivateSocket(file),/private_directory_required/);fs.chmodSync(dir,0o700);
+ const connected=await connectPrivateSocket(file);connected.destroy();
+});
+
+test('fleet: readiness propagates backend authorization and maps delay cancellation', async()=>{
+ const auth=new ServiceError('backend_authorization_failed'),signal=new AbortController().signal;
+ await assert.rejects(waitForCore({ready:true,exited:false},{async listNotebooks(){throw auth;}},1000,signal),error=>error===auth);
+ const controller=new AbortController(),pending=waitForCore({ready:false,exited:false},{},1000,controller.signal);
+ controller.abort();await assert.rejects(pending,/account_start_cancelled/);
+});
 
 test('fleet: two real worker processes route web/clipper/MCP to separate synthetic cores, even for identical note IDs', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t),fleet=await f.start();const[a,b]=f.accounts;
@@ -131,6 +179,28 @@ test('fleet: disable cancels a pending startup promptly and persists before any 
  const begin=Date.now();const disabled=await fleet.command({action:'disable',accountId:'alice'});assert.equal(disabled.state,'disabled');assert.ok(Date.now()-begin<2000);
  assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir,'state','access.json'))).disabled.alice,true);
  await running(fleet,'bob');assert.equal((await login(b)).status,200);await assert.rejects(login(a));
+});
+
+test('fleet: a newer disable supersedes queued enable, while a later enable remains effective', { skip: process.platform !== 'linux' },async t=>{
+ const f=await fixture(t),[a]=f.accounts,p=path.join(a.profile,'fixture.json'),fc=JSON.parse(fs.readFileSync(p));
+ write(p,{...fc,delayReadyMs:10000});const fleet=await f.start();
+ await until(()=>fleet.command({action:'status',accountId:'alice'}),s=>s.workerPid&&s.state==='starting');
+ const earlierEnable=fleet.command({action:'enable',accountId:'alice'}),newerDisable=fleet.command({action:'disable',accountId:'alice'});
+ await earlierEnable;assert.equal((await newerDisable).state,'disabled');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir,'state','access.json'))).disabled.alice,true);
+ assert.equal((await fleet.command({action:'status',accountId:'alice'})).workerPid,undefined);await assert.rejects(login(a));
+ write(p,fc);const earlierDisable=fleet.command({action:'disable',accountId:'alice'}),newerEnable=fleet.command({action:'enable',accountId:'alice'});
+ await earlierDisable;assert.equal((await newerEnable).state,'running');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir,'state','access.json'))).disabled.alice,false);assert.equal((await login(a)).status,200);
+});
+
+test('fleet: embedding secrets cannot overlap another profile or control storage and semantic stores cannot nest', { skip: process.platform !== 'linux' },async t=>{
+ const f=await fixture(t),[a,b]=f.accounts,backendFile=b.config.accountConfigFile,original=JSON.parse(fs.readFileSync(backendFile));
+ for(const apiKeyFile of[path.join(a.profile,'provider.key'),path.join(f.dir,'runtime','provider.key'),path.join(f.dir,'state','provider.key')]){
+  write(backendFile,{...original,semantic:{embedding:{apiKeyFile}}});assert.throws(()=>loadFleetConfig(f.fleetFile),/secret_outside_profile_required|control_storage_overlap/);
+ }
+ write(backendFile,{...original,semanticDatabasePath:path.join(a.base,'semantic.db','nested.db')});assert.throws(()=>loadFleetConfig(f.fleetFile),/overlapping_account_storage/);
+ write(backendFile,original);
 });
 
 test('fleet: a core crash restarts only that account within the configured bounded retry policy', { skip: process.platform !== 'linux' },async t=>{

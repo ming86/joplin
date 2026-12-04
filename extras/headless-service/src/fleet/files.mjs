@@ -1,14 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { requireValue, ServiceError } from '../errors.mjs';
 
 export function absolute(value) {
 	requireValue(typeof value === 'string' && path.isAbsolute(value) && !value.includes('\0'), 'absolute_path_required');
 	return path.resolve(value);
 }
+/** Resolve existing ancestors and reject dangling symlinks instead of treating them as absent paths. */
 export function canonical(value) {
 	let current = absolute(value); const tail = [];
-	while (!fs.existsSync(current)) { tail.unshift(path.basename(current)); current = path.dirname(current); }
+	while (true) {
+		try { fs.lstatSync(current); break; }
+		catch (error) { if (error.code !== 'ENOENT') throw error; }
+		tail.unshift(path.basename(current)); current = path.dirname(current);
+	}
 	return path.join(fs.realpathSync(current), ...tail);
 }
 export const overlaps = (a, b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
@@ -45,8 +51,9 @@ export function socketPath(value) {
 	requireValue(Buffer.byteLength(p) < 100, 'unix_socket_path_too_long');
 	return p;
 }
+/** Atomically replace private JSON using a fresh temporary filename on every write. */
 export function writeJson(filename, value) {
-	const temp = `${filename}.${process.pid}.tmp`;
+	const temp = `${filename}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
 	let fd;
 	try {
 		fd = fs.openSync(temp, 'wx', 0o600);
