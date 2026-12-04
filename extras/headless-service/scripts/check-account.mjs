@@ -7,10 +7,15 @@ import { pathToFileURL } from 'node:url';
 import { createAccountRegistry, ServiceError } from '../index.mjs';
 
 function check(value, code) { if (!value) throw new ServiceError(code); }
+/** Reads an absolute, private regular file owned by this process's user without following a symlink. */
 function privateFile(filename) {
 	check(typeof filename === 'string' && path.isAbsolute(filename), 'absolute_private_path_required');
-	check((fs.statSync(filename).mode & 0o077) === 0, 'private_file_permissions_required');
-	return fs.readFileSync(filename, 'utf8');
+	const descriptor = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+	try {
+		const stat = fs.fstatSync(descriptor);
+		check(stat.isFile() && stat.uid === process.getuid() && (stat.mode & 0o077) === 0, 'private_file_permissions_required');
+		return fs.readFileSync(descriptor, 'utf8');
+	} finally { fs.closeSync(descriptor); }
 }
 
 export async function checkAccount(input, record = () => {}) {
@@ -49,8 +54,10 @@ export async function checkAccount(input, record = () => {}) {
 	return { status: 'PASS', core: 'operator-configured-real-core', embedding: 'fake-provider-only', writes: 0 };
 }
 
+/** Runs the explicit account probe from one private configuration file. */
 async function main() {
 	try {
+		check(process.argv.length === 3, 'account_smoke_config_required');
 		const result = await checkAccount(JSON.parse(privateFile(process.argv[2])), message => console.log(message));
 		console.log('PASS phase15-account-smoke');
 		console.log(JSON.stringify(result));

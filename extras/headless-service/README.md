@@ -80,7 +80,7 @@ For an already running core, `scripts/check-account.mjs` performs read-only acco
 node extras/headless-service/scripts/check-account.mjs /private/account-smoke.json
 ```
 
-The MCP wire smoke initializes the stdio adapter, checks discovery/status/list operations, and optionally reads a supplied note and verifies a supplied keyword query. It makes no writes or model calls:
+The MCP wire smoke initializes the stdio adapter, checks discovery/status/list operations, and optionally reads a supplied note and verifies a supplied keyword query. It rejects configurations with semantic indexing enabled before starting the adapter, so it never opens the semantic database or sends model requests. Passing optional `NOTE_ID` may capture a native revision snapshot while reading that note:
 
 ```sh
 node extras/headless-service/scripts/check-mcp.mjs /private/mcp.json [NOTE_ID] [QUERY]

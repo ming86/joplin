@@ -15,5 +15,26 @@ test('relevance checker reconciles even a persisted ready index and drains new j
 });
 test('relevance preparation fails closed for unavailable engine and timed-out work', async () => {
 	await assert.rejects(prepareSemanticCheck({}, 50), { code: 'semantic_unavailable' });
-	await assert.rejects(prepareSemanticCheck({ engine: { status: () => ({ state: 'degraded' }), runOnce: async () => {} } }, 20), { code: 'index_not_ready_before_deadline' });
+	await assert.rejects(prepareSemanticCheck({ engine: { status: () => ({ state: 'indexing' }), runOnce: async () => {} } }, 20), { code: 'index_not_ready_before_deadline' });
+});
+test('relevance preparation waits for the provider retry time instead of polling a paused engine', async () => {
+	const retryAt = Date.now() + 600;
+	const calls = [];
+	const runtime = { engine: {
+		status: () => calls.length === 1 ? { state: 'degraded', reason: 'embedding_rate_limited', providerRetryAt: retryAt } : { state: 'ready' },
+		async runOnce() { calls.push(Date.now()); },
+	} };
+	assert.equal((await prepareSemanticCheck(runtime, 2000)).state, 'ready');
+	assert.equal(calls.length, 2);
+	assert.ok(calls[1] >= retryAt - 5);
+});
+test('relevance preparation fails immediately for terminal degraded states including paused authorization failures', async () => {
+	for (const state of [
+		{ state: 'degraded', reason: 'embedding_input_rejected' },
+		{ state: 'degraded', reason: 'embedding_authorization_failed', providerRetryAt: Date.now() + 60000 },
+	]) {
+		let calls = 0;
+		await assert.rejects(prepareSemanticCheck({ engine: { status: () => state, async runOnce() { calls++; } } }, 2000), { code: state.reason });
+		assert.equal(calls, 1);
+	}
 });

@@ -61,3 +61,10 @@ packages/app-cli/tests-build
 packages/app-cli/tests/support
 packages/onenote-converter/renderer/pkg
 extras/headless-service/evidence
+extras/headless-service/docs
+extras/headless-service/tests
+extras/headless-service/clipper-extension
+**/*.key
+**/*.pem
+**/secrets
+**/*-RESULTS.md

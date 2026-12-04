@@ -1,10 +1,13 @@
 #!/usr/bin/env node
-// Read-only wire smoke using our small reference client, NOT host/SDK certification.
+// Wire smoke using our small reference client; an optional note read can capture a native revision.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { StdioTestClient } from './lib/stdio-client.mjs';
 let client;
 try {
 	assert.ok(process.argv[2], 'A configuration path is required');
+	const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+	assert.notEqual(config.semantic?.enabled, true, 'MCP smoke requires semantic indexing to be disabled');
 	client = new StdioTestClient(process.argv[2]);
 	const init = await client.initialize();
 	const catalog = await client.request('tools/list');
@@ -17,7 +20,7 @@ try {
 	if (process.argv[3] && process.argv[4]) assert.ok(search.structuredContent.results.some(n => n.id === process.argv[3]));
 	console.log('PASS mcp-account-read-and-keyword-requests');
 	await client.close(); assert.equal(client.child.exitCode, 0);
-	console.log(`PASS mcp-read-smoke (protocol ${init.protocolVersion}; no writes or model calls)`);
+	console.log(`PASS mcp-read-smoke (protocol ${init.protocolVersion}; no model calls; optional NOTE_ID may capture a native revision snapshot)`);
 } catch {
 	console.error('FAIL mcp-read-smoke; inspect local configuration and service availability');
 	process.exitCode = 1;

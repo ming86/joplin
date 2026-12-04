@@ -4,6 +4,7 @@ ARG NODE_VERSION=26.11.1
 FROM node:${NODE_VERSION}-trixie AS native
 
 ARG SQLCIPHER_VERSION=4.19.0
+ARG SQLCIPHER_SHA256=7075f96cbabe45b4ecfc2e6b1745a625f856f695b0827a5506ce9ed85b906aa0
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential ca-certificates curl libssl-dev pkg-config python3 tcl \
     && rm -rf /var/lib/apt/lists/*
@@ -11,7 +12,10 @@ RUN apt-get update \
 WORKDIR /tmp/sqlcipher
 RUN curl --fail --location --silent --show-error \
         "https://github.com/sqlcipher/sqlcipher/archive/refs/tags/v${SQLCIPHER_VERSION}.tar.gz" \
-        | tar --extract --gzip --strip-components=1 \
+        --output /tmp/sqlcipher.tar.gz \
+    && echo "${SQLCIPHER_SHA256}  /tmp/sqlcipher.tar.gz" | sha256sum -c - \
+    && tar --extract --gzip --strip-components=1 --file /tmp/sqlcipher.tar.gz \
+    && rm /tmp/sqlcipher.tar.gz \
     && CFLAGS="-O2 -DSQLITE_HAS_CODEC -DSQLITE_ENABLE_FTS4 -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown -DSQLCIPHER_CRYPTO_OPENSSL" \
        LDFLAGS="-lcrypto" \
        ./configure --prefix=/opt/sqlcipher --with-tempstore=yes \
@@ -112,6 +116,6 @@ ENV NODE_ENV=production \
     LD_LIBRARY_PATH=/opt/sqlcipher/lib \
     JOPLIN_HEADLESS_SQLITE_MODULE=/opt/headless-native/node_modules/sqlite3
 
-USER node
+USER 1000:1000
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/joplin-headless"]
 CMD ["core", "serve"]
