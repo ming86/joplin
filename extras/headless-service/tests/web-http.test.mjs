@@ -61,6 +61,18 @@ test('login brute-force requests are bounded without backend calls', async t => 
 	const limited = await f.call('/api/login', { token: 'wrong' }); assert.equal(limited.status, 429); assert.equal(limited.headers.get('retry-after'), '60'); await limited.text();
 	assert.equal(f.writes.length, 0);
 });
+test('unauthenticated requests and rejected logins leave the signed-in API quota available', async t => {
+	const f = await setup(t); await f.login();
+	for (let i = 0; i < 601; i++) {
+		const response = await f.call('/api/status', undefined, { headers: { Cookie: '' } });
+		assert.equal(response.status, 401); await response.text();
+	}
+	for (let i = 0; i < 10; i++) {
+		const response = await f.call('/api/login', { token: 'wrong' }, { headers: { Cookie: '' } });
+		assert.equal(response.status, i < 9 ? 401 : 429); await response.text();
+	}
+	const response = await f.call('/api/status'); assert.equal(response.status, 200); await response.text();
+});
 test('static allowlist, no arbitrary routes, no credential query parameters, CSP, manifest and icons', async t => {
 	const f = await setup(t); await f.login();
 	for (const route of ['/', '/app.mjs', '/draft.mjs', '/preview.mjs', '/app.css', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png']) {

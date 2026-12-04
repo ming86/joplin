@@ -9,22 +9,25 @@ function loginNeeded(message = '') {
 	authenticated = false; epoch++; $('login-panel').hidden = false; $('workspace').hidden = true; $('logout').hidden = true;
 	$('login-message').textContent = message; $('connection').textContent = 'Signed out';
 }
+/** Call the account API and clear page content as soon as its session is rejected. */
 async function api(route, data) {
 	let response;
 	try { response = await fetch(route, { method: data === undefined ? 'GET' : 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000), headers: { 'X-Joplin-Web': '1', ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: data === undefined ? undefined : JSON.stringify(data) }); }
 	catch { throw Object.assign(new Error('Connection failed. The save outcome may be unknown; keep this page open.'), { unknown: true }); }
+	if (response.status === 401) { clearWorkspace(); loginNeeded('Sign in again.'); }
 	let result;
 	try { result = await response.json(); } catch { throw Object.assign(new Error('The response could not be read. Keep the pending draft.'), { unknown: true }); }
 	if (!response.ok) {
-		if (response.status === 401) loginNeeded('Sign in again. Any draft in this page is retained.');
 		throw Object.assign(new Error(result.error ?? `Request failed (${response.status}).`), { code: result.error, status: response.status, unknown: result.outcome === 'unknown' });
 	}
 	return result;
 }
+/** Match available editor actions to the selected note and active request. */
 function controls() {
 	const v = draft.value, locked = busy || !!draft.pending;
 	$('title').readOnly = locked || !v?.editable; $('body').readOnly = locked || !v?.editable;
 	$('save').disabled = busy || !v?.editable || !accountStatus?.allowWrites;
+	$('preview-button').disabled = busy || !v?.editable;
 	$('save').textContent = draft.pending ? 'Retry same save' : 'Save';
 	for (const id of ['new-note', 'notebook', 'refresh', 'reload', 'logout']) $(id).disabled = locked;
 	$('new-note').disabled ||= !accountStatus?.allowWrites;
@@ -41,6 +44,15 @@ function clearDraft() {
 	for (const id of ['latest-title', 'latest-body', 'save-status']) $(id).textContent = '';
 	$('comparison').hidden = true; $('document').hidden = true; $('empty').hidden = false;
 	preview(''); controls();
+}
+/** Remove account content and pending drafts when the session ends. */
+function clearWorkspace() {
+	search = null; page = 1; notebookPage = 1; listSequence++; accountStatus = null;
+	$('query').value = ''; $('mode').value = 'keyword';
+	for (const id of ['service-status', 'search-status']) $(id).textContent = '';
+	$('page-number').textContent = 'Page 1'; $('notes').replaceChildren();
+	$('notebook').replaceChildren(new Option('All notebooks', ''));
+	clearDraft();
 }
 function display(result) {
 	draft.load(result); latest = null; $('comparison').hidden = true;
@@ -101,14 +113,9 @@ $('login-form').addEventListener('submit', async event => {
 $('logout').addEventListener('click', async () => {
 	if (!mayLeave()) return;
 	try {
-		await api('/api/logout', {}); clearDraft(); search = null; page = 1; notebookPage = 1; listSequence++;
-		$('query').value = ''; $('mode').value = 'keyword';
-		for (const id of ['service-status', 'search-status']) $(id).textContent = '';
-		$('page-number').textContent = 'Page 1'; $('notes').replaceChildren();
-		$('notebook').replaceChildren(new Option('All notebooks', ''));
-		accountStatus = null; loginNeeded();
+		await api('/api/logout', {}); clearWorkspace(); loginNeeded();
 	}
-	catch (error) { showMessage(error.message); }
+	catch (error) { if (error.status !== 401) showMessage(error.message); }
 });
 $('discard').addEventListener('click', () => {
 	if (busy || !draft.value) return;
@@ -140,8 +147,9 @@ $('save').addEventListener('click', async () => {
 	showMessage('Saving to the headless client…');
 	try { const result = await api('/api/write', payload); if (e !== epoch) return; display(result); showMessage(result.reconciled ? 'Requested content confirmed locally. Synchronization is not confirmed.' : 'Saved locally. Synchronization is not confirmed.'); await notes(); }
 	catch (error) {
+		if (e !== epoch) return;
 		// No automatic retry, and no field edits after an ambiguous write.
-		if (['stale_note', 'unsupported_note_format', 'invalid_web_content', 'operation_not_permitted'].includes(error.code)) draft.rejectKnown();
+		if (['stale_note', 'unsupported_note_format', 'invalid_web_content', 'operation_not_permitted', 'web_request_too_large', 'not_found', 'note_unavailable', 'web_creation_conflict', 'invalid_web_write', 'invalid_base_version'].includes(error.code)) draft.rejectKnown();
 		showMessage(error.code === 'stale_note' ? 'This note changed elsewhere. Your draft is retained. Compare the latest version before merging and saving.' : `${error.message} Your draft is retained.${draft.pending ? ' Retry sends exactly the same saved request.' : ''}`);
 	} finally { busy = false; controls(); }
 });

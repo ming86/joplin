@@ -45,7 +45,7 @@ test('actual clipping HTTP process: lost reply/restart reconciliation, literal t
 	let service=clipper();await until(()=>service.output.includes('clipper: ready'),'clipper did not start');
 	const headers={Authorization:`Bearer ${clipToken}`,'Content-Type':'application/json'};
 	assert.equal((await fetch(clipBase+'/v1/notebooks')).status,401);
-	const notebooks=await (await fetch(clipBase+'/v1/notebooks',{headers})).json();assert.deepEqual(notebooks.items,[{id:folder.id,title:'Disposable clipping acceptance'}]);
+	const notebooks=await (await fetch(clipBase+'/v1/notebooks',{headers})).json();assert.deepEqual(notebooks.items,[{id:folder.id,title:'Disposable clipping acceptance',parent_id:null}]);
 	let drop=true;
 	const proxy=await server(t,async(req,res)=> {const body=req.method==='POST'?await readJson(req):undefined;const upstream=await fetch(clipBase+req.url,{method:req.method,headers:{Authorization:req.headers.authorization,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const text=await upstream.text();if(drop&&req.method==='POST'&&upstream.ok){drop=false;res.destroy();return;}res.writeHead(upstream.status,{'Content-Type':'application/json'});res.end(text);});
 	const marker='clipcanary'+randomBytes(6).toString('hex');

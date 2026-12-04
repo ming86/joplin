@@ -97,7 +97,10 @@ test('permission refusal preserves pending input and user can regrant without ma
 test('discarding pending state requires confirmation and does not send a delete', async () => {
 	const shared = { failSend: true }; const p = await popup(shared); await connect(p); await p.click('send');
 	await p.click('discard'); assert.ok(shared.session.pending); shared.discardApproved = true; await p.click('discard');
-	assert.equal(shared.session.pending, undefined); assert.equal(shared.posts.length, 1);
+	assert.equal(shared.session.pending, undefined); assert.equal(shared.session.draft, undefined); assert.equal(shared.posts.length, 1);
+	const reopened = await popup(shared);
+	assert.equal(shared.captureCount, 2);
+	assert.equal(reopened.el('send').textContent, 'Save clip');
 	assert.equal(p.el('text').disabled, false);
 });
 test('edited draft survives popup closure and does not recapture a changed page', async () => {

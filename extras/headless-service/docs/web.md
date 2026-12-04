@@ -1,6 +1,6 @@
 # Thin, single-account web frontend
 
-The local browser/core acceptance checks passed on 2026-09-21. The real-browser, stock-client and edge observations are recorded in the local reports `BROWSER-RESULTS.md`, `STOCK-WEB-RESULTS.md`, and `EDGE-RESULTS.md`. Encrypted/locked-note UI, physical mobile, deployed HTTPS, and actual PWA installation/relaunch remain unobserved and are deferred in [backlog.md](../backlog.md). This local workflow does not establish atomic concurrent-write protection.
+The local browser/core acceptance checks passed on 2026-09-21. The real-browser, stock-client and edge observations are recorded in the local reports `BROWSER-RESULTS.md`, `STOCK-WEB-RESULTS.md`, and `EDGE-RESULTS.md`. Encrypted/locked-note UI, physical mobile, deployed HTTPS, and actual PWA installation/relaunch remain unobserved and are deferred in [backlog.md](../backlog.md). Those historical checks predate the native revision-guarded update path described below.
 
 ## What this increment provides
 
@@ -140,14 +140,9 @@ Failed or uncertain saves retain the page's draft. Copy can preserve it separate
 requires confirmation, clears only that page's draft/retry state, and never deletes a Joplin note.
 After discarding an uncertain operation, inspect Joplin before creating another copy. An abandoned
 placeholder may need deliberate cleanup in a normal client; the web app does not delete it for you.
-A session expiry prompts reauthentication without silently discarding a draft still in the page.
+A session expiry clears account content and drafts from the page and prompts reauthentication.
 
-Updates compare a fingerprint of the readable note immediately before writing. An observed newer
-version yields a stale-note error and retains the draft. Compare latest, merge manually, and explicitly
-select the newer base before saving. This gateway serializes its own writes per note, but it does
-**not** have an atomic compare-and-swap transaction with Joplin. A stock-client synchronization, MCP
-write, another web process, or other API writer can race the check and be overwritten. One regression
-intentionally demonstrates this limit. Do not rely on it for simultaneous collaborative typing.
+Updates compare the page's 64-character fingerprint with a fresh readable note and save through Joplin's native revision-guarded API. The native transaction rejects changes made after that read, including stock-client synchronization, MCP writes and other web processes. Both an observed newer fingerprint and a native revision conflict yield a stale-note error and retain the draft. Compare latest, merge manually, and explicitly select the newer base before saving. The gateway also serializes its own writes per note; it does not merge concurrent edits automatically.
 
 ## Browser retention and PWA path
 
@@ -155,7 +150,7 @@ The browser holds the selected note and draft in page memory. It does not create
 IndexedDB database, persistent draft store, offline write queue or service-worker note cache. Closing,
 reloading, crashing or losing that page can lose unsaved or uncertain retry state. The leave-page
 warning is best effort, not durable protection. Successful logout revokes the session and clears
-note, comparison and search state; clipboard contents remain outside the app's control.
+note, comparison and search state. A rejected or expired session also clears that page state, including pending drafts; clipboard contents remain outside the app's control.
 
 The shell includes a web manifest, 192/512 icons from the repository's existing icon, responsive CSS
 and an install prompt button where the browser supplies that event. There is deliberately no service

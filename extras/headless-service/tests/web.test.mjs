@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { ServiceError, createAccountRegistry } from '../index.mjs';
 import { createWebService, noteVersion, MAX_BODY_BYTES } from '../src/web/service.mjs';
 import { Draft } from '../web/draft.mjs';
@@ -42,6 +43,20 @@ test('new Markdown is never sent to POST; blank receipt survives restart and los
 	await assert.rejects(next.write({ ...input, body: 'different retry' }), code('web_creation_conflict'));
 	f.notes.get(saved.note.id).deleted_time = 1;
 	await assert.rejects(next.write(input), code('web_creation_conflict'));
+
+	// Before canonical receipts, the browser serialized notebookId after title/body.
+	const legacy = webFixture();
+	const browserInput = { kind: input.kind, operationId: input.operationId, title: input.title, body: input.body, notebookId: input.notebookId };
+	const source = `joplin-headless-web/v1:${createHash('sha256').update(JSON.stringify(browserInput)).digest('hex')}`;
+	legacy.hooks.afterPlaceholder = async n => { n.source = source; throw new ServiceError('write_outcome_unknown', true); };
+	await assert.rejects(legacy.service.write(browserInput), code('write_outcome_unknown'));
+	legacy.hooks.afterPlaceholder = null;
+	const resumed = await legacy.restart().write(input);
+	assert.equal(resumed.note.body, input.body); assert.equal(legacy.notes.get(resumed.note.id).source, source);
+	const legacyWrites = legacy.writes.length;
+	const replayed = await legacy.restart().write(Object.fromEntries(Object.entries(input).reverse()));
+	assert.equal(replayed.reconciled, true); assert.equal(legacy.writes.length, legacyWrites);
+	await assert.rejects(legacy.restart().write({ ...input, body: 'different legacy retry' }), code('web_creation_conflict'));
 });
 test('edited placeholders are not overwritten by retries; missing notebook rejected before write', async () => {
 	const f = webFixture(); f.hooks.afterPlaceholder = async n => { n.body = 'Another client changed this'; throw new ServiceError('write_outcome_unknown', true); };
@@ -63,10 +78,19 @@ test('stale preflight rejects an observed stock-style edit and retains server co
 	await assert.rejects(f.service.write(update(loaded)), code('stale_note'));
 	assert.equal(f.notes.get(noteId).body, 'Stock edit'); assert.equal(f.writes.length, 0);
 });
-test('preflight is not atomic: a change after it can be overwritten (documented limit)', async () => {
+test('native revision guard rejects a stock-style edit after the web preflight', async () => {
 	const f = webFixture(), input = update(await f.service.get(noteId));
 	f.hooks.beforeUpdate = async () => { f.notes.get(noteId).body = 'Racing stock edit'; };
-	await f.service.write(input); assert.equal(f.notes.get(noteId).body, input.body);
+	await assert.rejects(f.service.write(input), code('stale_note'));
+	assert.equal(f.notes.get(noteId).body, 'Racing stock edit'); assert.equal(f.writes.length, 0);
+});
+
+test('web create receipts reconcile equivalent inputs with reordered object keys', async () => {
+	const f = webFixture(), input = newWrite();
+	const saved = await f.service.write(input), writes = f.writes.length;
+	const reordered = Object.fromEntries(Object.entries(input).reverse());
+	const retried = await f.restart().write(reordered);
+	assert.equal(retried.note.id, saved.note.id); assert.equal(retried.reconciled, true); assert.equal(f.writes.length, writes);
 });
 test('gateway serializes simultaneous edits of one note; second stale write fails', async () => {
 	const f = webFixture(), loaded = await f.service.get(noteId);

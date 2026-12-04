@@ -20,8 +20,7 @@ export function writeInput(input) {
 	return structuredClone(input);
 }
 
-/** One account-bound application service. Only this gateway's writes serialize;
- * stock-client/sync changes can race the preflight. This is explicitly NOT CAS. */
+/** One account-bound application service with native revision-guarded updates. */
 export function createWebService({ account, namespace, allowWrites = false, render }) {
 	identifier(namespace);
 	requireValue(account && typeof account.accountId === 'string' && typeof render === 'function');
@@ -69,7 +68,7 @@ export function createWebService({ account, namespace, allowWrites = false, rend
 				if (signal?.aborted) throw new ServiceError('request_cancelled');
 				let current;
 				if (input.kind === 'create') {
-					const receipt = `joplin-headless-web/v1:${hash(input)}`;
+					const receipt = `joplin-headless-web/v1:${hash([input.operationId, input.notebookId, input.title, input.body])}`;
 					let record = await existing(id, signal);
 					if (!record) {
 						await account.getNotebook(input.notebookId, signal);
@@ -77,18 +76,28 @@ export function createWebService({ account, namespace, allowWrites = false, rend
 						await account.createWebPlaceholder({ id, parentId: input.notebookId, receipt }, signal);
 						record = await existing(id, signal);
 					}
-					requireValue(record?.source === receipt && record.parent_id === input.notebookId && !record.deleted_time && !record.encryption_applied && !record.is_locked, 'web_creation_conflict');
+					// Existing receipts hashed the request object; also recognize the prior browser's field order after a reordered retry.
+					const receiptMatches = record?.source === receipt
+						|| record?.source === `joplin-headless-web/v1:${hash(input)}`
+						|| record?.source === `joplin-headless-web/v1:${hash({ kind: input.kind, operationId: input.operationId, title: input.title, body: input.body, notebookId: input.notebookId })}`;
+					requireValue(receiptMatches && record.parent_id === input.notebookId && !record.deleted_time && !record.encryption_applied && !record.is_locked, 'web_creation_conflict');
 					current = await account.getNote(id, signal);
 					if (matches(current, input)) return { ...view(current), reconciled: true };
 					requireValue(current.title === '[Pending web note]' && current.body === '' && current.markup_language === 1 && current.parent_id === input.notebookId, 'web_creation_conflict');
 				} else {
-					current = await account.getNote(id, signal);
+					current = await account.readNoteWithRevision(id, signal);
 					requireValue(editable(current), 'unsupported_note_format');
 					// A lost PUT reply is reconciled by readable content, not an exactly-once claim.
 					if (matches(current, input)) return { ...view(current), reconciled: true };
 					requireValue(noteVersion(current) === input.baseVersion, 'stale_note');
 				}
-				await account.updateNote(id, { title: input.title, body: input.body }, signal);
+				if (input.kind === 'update') {
+					// The native transaction rejects changes made after the readable preflight.
+					try { await account.updateNoteWithRevision(id, { base_revision_id: current.revision_id, title: input.title, body: input.body }, signal); }
+					catch (error) { if (error.code === 'note_conflict') throw new ServiceError('stale_note'); throw error; }
+				} else {
+					await account.updateNote(id, { title: input.title, body: input.body }, signal);
+				}
 				try {
 					const saved = await account.getNote(id, signal);
 					if (!matches(saved, input)) throw new ServiceError('write_outcome_unknown', true);

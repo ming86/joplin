@@ -88,8 +88,6 @@ export async function startWebServer({ service, token, port = 0, publicOrigin, s
 			if (!route.startsWith('/api/')) return reply(res, 404, { error: 'not_found' });
 			// This header plus no CORS permission excludes cross-origin browser reads.
 			if (req.headers['x-joplin-web'] !== '1' || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') || (req.headers.origin && req.headers.origin !== origin.origin) || (req.method !== 'GET' && req.headers.origin !== origin.origin)) return reply(res, 403, { error: 'same_origin_required' });
-			if (now() - requestWindow >= 60000) { requestWindow = now(); requests = 0; }
-			if (++requests > 600) return reply(res, 429, { error: 'web_rate_limited' }, { 'Retry-After': '60' });
 			if (route === '/api/login' && req.method === 'POST' && !url.search) {
 				if (now() - loginWindow >= 60000) { loginWindow = now(); attempts = 0; }
 				if (++attempts > 10) return reply(res, 429, { error: 'login_rate_limited' }, { 'Retry-After': '60' });
@@ -102,6 +100,9 @@ export async function startWebServer({ service, token, port = 0, publicOrigin, s
 				return reply(res, 200, { authenticated: true }, { 'Set-Cookie': cookie(key) });
 			}
 			const key = session(req); if (!key) return reply(res, 401, { error: 'authentication_required' });
+			// Only authenticated API work consumes the signed-in user's quota.
+			if (now() - requestWindow >= 60000) { requestWindow = now(); requests = 0; }
+			if (++requests > 600) return reply(res, 429, { error: 'web_rate_limited' }, { 'Retry-After': '60' });
 			if (route === '/api/logout' && req.method === 'POST' && !url.search) { sessions.delete(key); return reply(res, 200, { authenticated: false }, { 'Set-Cookie': cookie('') }); }
 			if (route === '/api/status' && req.method === 'GET' && !url.search) return reply(res, 200, await service.status(controller.signal));
 			if (['/api/notebooks', '/api/notes'].includes(route) && req.method === 'GET') {

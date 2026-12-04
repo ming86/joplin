@@ -11,7 +11,7 @@ import { createMcpSession } from './src/mcp/session.mjs';
 import { serveStdio } from './src/mcp/stdio.mjs';
 
 async function main() {
-	let runtime, web, transport;
+	let runtime, web, transport, stop;
 	try {
 		requireValue(process.argv.length === 3, 'usage_node_web_mjs_absolute_config');
 		const config = loadWebConfig(process.argv[2]);
@@ -24,15 +24,14 @@ async function main() {
 		// runtime rather than starting a second owner of the encrypted index.
 		let resolveStop;
 		const stopped = new Promise(resolve => { resolveStop = resolve; });
-		const stop = () => resolveStop();
-		process.once('SIGTERM', stop); process.once('SIGINT', stop);
+		stop = () => resolveStop();
+		process.on('SIGTERM', stop); process.on('SIGINT', stop);
 		if (config.stdio) {
-			transport = serveStdio(createMcpSession(runtime.service, { allowWrites: runtime.allowWrites, semanticEnabled: runtime.semanticEnabled }));
+			transport = serveStdio(createMcpSession(runtime.service, { allowWrites: runtime.allowWrites, allowAttachmentWrites: runtime.allowAttachmentWrites, semanticEnabled: runtime.semanticEnabled }));
 			transport.done.then(result => { if (result.failed) process.exitCode = 1; resolveStop(); });
 		}
 		console.error('web: ready (loopback listener; synchronization not observed)');
 		await stopped;
-		process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop);
 	} catch (error) {
 		console.error(`Web service failed: ${error instanceof ServiceError ? error.code : 'configuration_or_runtime_error'}`);
 		process.exitCode = 1;
@@ -42,6 +41,7 @@ async function main() {
 			catch { console.error('Web service shutdown failed'); process.exitCode = 1; }
 		}
 		if (transport) process.stdin.destroy();
+		if (stop) { process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop); }
 	}
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) void main();

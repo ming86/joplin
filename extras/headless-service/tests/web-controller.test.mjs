@@ -26,7 +26,7 @@ async function controller(shared = {}) {
 		shared.calls.push({ url, method: options.method, input });
 		const result = (status, value) => ({ ok: status === 200, status, json: async () => structuredClone(value) });
 		if (url === '/api/login') { shared.signedIn = true; return result(200, { authenticated: true }); }
-		if (url === '/api/logout') { shared.signedIn = false; return result(200, { authenticated: false }); }
+		if (url === '/api/logout') { const expired = shared.signedIn === false; shared.signedIn = false; return result(expired ? 401 : 200, expired ? { error: 'authentication_required' } : { authenticated: false }); }
 		if (shared.signedIn === false) return result(401, { error: 'authentication_required' });
 		if (shared.intercept) { const r = await shared.intercept(url, input); if (r) return r; }
 		if (url === '/api/status') return result(200, {
@@ -107,6 +107,26 @@ test('successful logout clears note, comparison and query text', async () => {
 	for (const id of ['latest-title', 'latest-body', 'search-status', 'service-status', 'save-status']) assert.equal(c.el(id).textContent, '');
 	assert.equal(c.current().search, null); assert.equal(c.current().latest, null); assert.equal(c.draft.value, null);
 	assert.equal(c.el('workspace').hidden, true);
+});
+test('expired-session logout and API failures clear account content and disable preview', async () => {
+	for (const action of ['logout', 'preview-button']) {
+		const c = await controller(); await c.loadNote(note.id); await c.click('compare');
+		c.el('query').value = 'private query'; await c.submit('search-form');
+		c.shared.signedIn = false; await c.click(action);
+		for (const id of ['title', 'body', 'query']) assert.equal(c.el(id).value, '');
+		for (const id of ['latest-title', 'latest-body', 'search-status', 'service-status']) assert.equal(c.el(id).textContent, '');
+		assert.equal(c.draft.value, null); assert.equal(c.draft.pending, null); assert.equal(c.current().latest, null); assert.equal(c.current().search, null);
+		assert.equal(c.el('notes').children.length, 0); assert.equal(c.el('workspace').hidden, true); assert.equal(c.el('preview-button').disabled, true);
+	}
+});
+test('known pre-write failures unlock retained drafts and read-only notes disable preview', async () => {
+	for (const failure of ['web_request_too_large', 'not_found', 'note_unavailable', 'web_creation_conflict', 'invalid_web_write', 'invalid_base_version']) {
+		const c = await controller({ failWrite: failure }); await c.loadNote(note.id);
+		await c.input('body', 'Retained draft'); await c.click('save');
+		assert.equal(c.draft.pending, null); assert.equal(c.el('body').readOnly, false); assert.equal(c.draft.value.body, 'Retained draft');
+	}
+	const c = await controller(); c.shared.current.editable = false; await c.loadNote(note.id);
+	assert.equal(c.el('preview-button').disabled, true);
 });
 test('beforeunload warning appears for dirty or pending drafts, not clean reads', async () => {
 	const c = await controller(); await c.loadNote(note.id); let prevented = false;

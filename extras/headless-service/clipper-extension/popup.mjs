@@ -93,7 +93,7 @@ $('send').addEventListener('click', async () => {
 });
 $('discard').addEventListener('click', async () => {
 	if (busy || !pending || !confirm('This clip may already be saved. Discarding only removes the local retry record; it does not delete a Joplin note. Continue?')) return;
-	await chrome.storage.session.remove('pending'); pending = null; controls(); say('Local pending clip discarded.');
+	await chrome.storage.session.remove(['pending', 'draft']); pending = null; controls(); say('Local pending clip discarded.');
 });
 async function init() {
 	await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });

@@ -177,3 +177,141 @@ test('a failed verification read after an ambiguous create still reports outcome
 	s.backend.createClipRecord = async () => { attempted = true; throw new ServiceError('write_outcome_unknown', true); };
 	await assert.rejects(s.service.submit(input()), { code: 'clip_outcome_unknown', outcomeUnknown: true });
 });
+
+test('literal Markdown encodes equals signs and leading spaces or tabs', () => {
+	assert.equal(literalMarkdown('Heading\n===\n    <tag>\n\t&amp;'), 'Heading\n&#61;&#61;&#61;\n&#32;&#32;&#32;&#32;&#60;tag&#62;\n&#9;&amp;amp;');
+});
+
+test('notebook listing skips unavailable destinations and preserves backend failures', async () => {
+	const ids = [folder, 'a'.repeat(32), 'c'.repeat(32)];
+	const s = setup({ notebookIds: ids });
+	s.backend.getNotebook = async id => {
+		if (id === ids[1]) throw new ServiceError('not_found');
+		if (id === ids[2]) throw new ServiceError('clip_notebook_unavailable');
+		return { id, title: 'Available' };
+	};
+	assert.deepEqual(await s.service.notebooks(), { items: [{ id: folder, title: 'Available' }] });
+	const failure = new ServiceError('backend_unavailable');
+	s.backend.getNotebook = async () => { throw failure; };
+	await assert.rejects(s.service.notebooks(), error => error === failure);
+});
+
+/** Creates an explicitly released backend stage for cancellation fixtures. */
+function deferred() {
+	let resolve;
+	const promise = new Promise(done => { resolve = done; });
+	return { promise, resolve };
+}
+
+test('first caller cancellation leaves an identical joined clip running', async () => {
+	const s = setup(), entered = deferred(), release = deferred();
+	const create = s.backend.createClipRecord;
+	let sharedSignal;
+	s.backend.createClipRecord = async (record, signal) => {
+		sharedSignal = signal; entered.resolve(); await release.promise;
+		return create(record);
+	};
+	const a = new AbortController(), b = new AbortController();
+	const first = s.service.submit(input(), a.signal);
+	await entered.promise;
+	const second = s.service.submit(input(), b.signal);
+	const reason = new Error('first caller disconnected');
+	const rejected = assert.rejects(first, error => error === reason);
+	a.abort(reason); await rejected;
+	assert.equal(sharedSignal.aborted, false);
+	release.resolve();
+	assert.equal((await second).replayed, true);
+	assert.equal(sharedSignal.aborted, false);
+	assert.equal(s.writes(), 1);
+});
+
+test('departing joined waiter is detached and last cancellation aborts shared work until settlement', async () => {
+	const s = setup(), entered = deferred(), release = deferred();
+	let sharedSignal, attempts = 0;
+	s.backend.createClipRecord = async (_record, signal) => {
+		attempts++; sharedSignal = signal; entered.resolve(); await release.promise;
+		throw signal.reason;
+	};
+	const firstController = new AbortController();
+	const first = s.service.submit(input(), firstController.signal);
+	await entered.promise;
+	// Sequential cancelled retries must not accumulate listeners or cancel the remaining caller.
+	for (let i = 0; i < 40; i++) {
+		const controller = new AbortController(), reason = new Error('retry left');
+		const retry = s.service.submit(input(), controller.signal);
+		const rejected = assert.rejects(retry, error => error === reason);
+		controller.abort(reason); await rejected;
+		assert.equal(sharedSignal.aborted, false);
+	}
+	const reason = new Error('last caller disconnected');
+	const rejected = assert.rejects(first, error => error === reason);
+	firstController.abort(reason); await rejected;
+	assert.equal(sharedSignal.aborted, true);
+	assert.equal(sharedSignal.reason, reason);
+	await assert.rejects(s.service.submit(input()), error => error === reason);
+	assert.equal(attempts, 1);
+	release.resolve();
+	await new Promise(resolve => setImmediate(resolve));
+	// Once the cancelled job settles, the receipt lookup and a fresh attempt can run.
+	s.backend.createClipRecord = async () => { throw new ServiceError('write_outcome_unknown', true); };
+	await assert.rejects(s.service.submit(input()), { code: 'clip_outcome_unknown' });
+});
+
+test('settled shared failures preserve originating errors and release abort listeners', async () => {
+	const s = setup(), entered = deferred(), release = deferred();
+	const failure = new ServiceError('backend_unavailable');
+	s.backend.getClipRecord = async () => { entered.resolve(); await release.promise; throw failure; };
+	const a = new AbortController(), b = new AbortController();
+	const { getEventListeners } = await import('node:events');
+	const first = s.service.submit(input(), a.signal); await entered.promise;
+	const second = s.service.submit(input(), b.signal);
+	const checks = [first, second].map(p => assert.rejects(p, error => error === failure));
+	release.resolve(); await Promise.all(checks);
+	assert.equal(getEventListeners(a.signal, 'abort').length, 0);
+	assert.equal(getEventListeners(b.signal, 'abort').length, 0);
+	assert.equal(s.writes(), 0);
+	const cancelled = new AbortController(); cancelled.abort(failure);
+	await assert.rejects(s.service.submit(input(), cancelled.signal), error => error === failure);
+});
+
+test('failed authentication and OPTIONS share a bounded budget separate from authenticated calls', async t => {
+	const origin = 'chrome-extension://' + 'a'.repeat(32);
+	const app = await startClipServer({ service: setup().service, token, allowedOrigins: [origin], requestsPerMinute: 1 });
+	t.after(() => app.close());
+	for (let i = 0; i < 60; i++) {
+		const preflight = i % 2 === 0;
+		const res = await fetch(app.baseUrl + '/v1/notebooks', preflight
+			? { method: 'OPTIONS', headers: { Origin: origin, 'Access-Control-Request-Method': 'GET' } }
+			: { headers: { Authorization: i % 3 ? 'Bearer short' : `Bearer ${'z'.repeat(200)}` } });
+		assert.equal(res.status, preflight ? 204 : 401); await res.text();
+	}
+	const denied = await fetch(app.baseUrl + '/v1/notebooks');
+	assert.equal(denied.status, 429); assert.equal(denied.headers.get('retry-after'), '60'); await denied.text();
+	const accepted = await fetch(app.baseUrl + '/v1/notebooks', { headers: { Authorization: `Bearer ${token}` } });
+	assert.equal(accepted.status, 200); await accepted.text();
+	const limited = await fetch(app.baseUrl + '/v1/notebooks', { headers: { Authorization: `Bearer ${token}` } });
+	assert.equal(limited.status, 429); await limited.text();
+});
+
+test('browser client reports HTTP errors before parsing proxy HTML and handles empty bodies', async () => {
+	await assert.rejects(request('https://clip.example.test/', token, 'v1/notebooks', undefined,
+		async () => new Response('<html>proxy failed</html>', { status: 502 })), /HTTP 502/);
+	await assert.rejects(request('https://clip.example.test/', token, 'v1/notebooks', undefined,
+		async () => new Response(null, { status: 200 })), /Empty service response/);
+	await assert.rejects(request('https://clip.example.test/', token, 'v1/notebooks', undefined,
+		async () => new Response(null, { status: 503 })), /HTTP 503/);
+});
+
+test('last caller cancellation before create prevents the POST even if a read ignores abort', async () => {
+	const s = setup(), entered = deferred(), release = deferred();
+	const read = s.backend.getNotebook;
+	s.backend.getNotebook = async (...args) => { entered.resolve(); await release.promise; return read(...args); };
+	const controller = new AbortController();
+	const pending = s.service.submit(input(), controller.signal);
+	await entered.promise;
+	const reason = new Error('caller left before create');
+	const rejected = assert.rejects(pending, error => error === reason);
+	controller.abort(reason); await rejected; release.resolve();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(s.writes(), 0);
+});

@@ -1,6 +1,6 @@
 import { createAccountRegistry } from '../index.mjs';
 import { ServiceError } from '../src/errors.mjs';
-import { createWebService } from '../src/web/service.mjs';
+import { createWebService, noteVersion } from '../src/web/service.mjs';
 import { createMarkdownRenderer } from '../src/web/render.mjs';
 import { account as config, headlessStatus, note, folderId } from './fixtures.mjs';
 export const namespace = 'c'.repeat(32);
@@ -12,6 +12,23 @@ export function webFixture({ allowWrites = true, render = body => body, records 
 	const backend = {
 		async status() { return structuredClone(headlessStatus); },
 		async getNote(id) { const n = notes.get(id); if (!n) throw new ServiceError('not_found'); return { ...n }; },
+		/** Supply the tag metadata loaded by the account revision reader. */
+		async getNoteTags() { return []; },
+		/** Snapshot content and its revision so later fixture mutations invalidate the save. */
+		async readNoteWithRevision(id) {
+			const current = await this.getNote(id);
+			return { ...current, revision_id: noteVersion(current).slice(0, 32) };
+		},
+		/** Model the native atomic comparison after a competing writer's hook runs. */
+		async updateNoteWithRevision(id, input) {
+			await hooks.beforeUpdate?.();
+			const current = await this.readNoteWithRevision(id);
+			if (current.revision_id !== input.base_revision_id) throw new ServiceError('note_conflict');
+			const { base_revision_id, ...changes } = input;
+			writes.push({ method: 'PUT', input: structuredClone(input) });
+			const n = notes.get(id); Object.assign(n, changes); n.updated_time++;
+			await hooks.afterUpdate?.(n); return { ...n, revision_id: noteVersion(n).slice(0, 32) };
+		},
 		async getClipRecord(id) { const n = await this.getNote(id); return { ...n, source: n.source ?? '' }; },
 		async getNotebook(id) { if (id !== folderId) throw new ServiceError('not_found'); return { id, title: 'Notebook' }; },
 		async listNotebooks() { return { items: [{ id: folderId, title: 'Notebook', parent_id: '' }], hasMore: false }; },
