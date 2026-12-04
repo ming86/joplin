@@ -350,12 +350,13 @@ export function createJoplinClient(config) {
 			// Metadata-only enumeration avoids accumulating many large bodies in one response.
 			return request('notes', { ...pagination(options), order_by: 'id', order_dir: 'ASC', fields: 'id' }, 'GET', undefined, signal, { validateResult: data => pageResult(data, noteResult) });
 		},
-		/** Read public note fields, or metadata without a body for grep union availability checks. */
-		async getNote(id, signal, { selectionMetadata = false } = {}) {
-			return request(`notes/${identifier(id)}`, { fields: selectionMetadata ? 'id,encryption_applied,deleted_time,is_locked,is_conflict' : noteFields }, 'GET', undefined, signal, {
+		/** Read public note fields with an optional conflict flag, or availability metadata without a body. */
+		async getNote(id, signal, { selectionMetadata = false, includeConflict = false } = {}) {
+			const fields = selectionMetadata ? 'id,encryption_applied,deleted_time,is_locked,is_conflict' : noteFields;
+			return request(`notes/${identifier(id)}`, { fields: includeConflict && !selectionMetadata ? `${fields},is_conflict` : fields }, 'GET', undefined, signal, {
 				validateResult(data) {
 					const result = noteResult(data);
-					if (!selectionMetadata) return result;
+					if (!selectionMetadata && !includeConflict) return result;
 					requireValue(data.is_conflict === 0 || data.is_conflict === 1, 'invalid_backend_response');
 					return { ...result, is_conflict: data.is_conflict };
 				},

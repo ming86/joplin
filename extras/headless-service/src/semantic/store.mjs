@@ -98,11 +98,19 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 			index = await one('SELECT * FROM index_config');
 		}
 		await all('PRAGMA journal_mode=WAL');
+		await all('PRAGMA secure_delete = ON');
 		const generation = index.generation;
+		/** Queue a fresh revision and discard chunks whose source may no longer be readable. */
 		async function enqueue(id) {
 			identifier(id);
 			await run(`INSERT INTO note_state(note_id,generation,state,revision) VALUES(?,?,'pending',1)
-				ON CONFLICT(note_id) DO UPDATE SET state='pending',revision=revision+1,error_code=NULL,retry_after=NULL,observed_fingerprint=NULL`, [id, generation]);
+				ON CONFLICT(note_id) DO UPDATE SET state='pending',revision=revision+1,error_code=NULL,retry_after=NULL,source_fingerprint=NULL,observed_fingerprint=NULL`, [id, generation]);
+			await run('DELETE FROM chunks WHERE generation=? AND note_id=?', [generation, id]);
+		}
+		/** Remove derived content and invalidate any in-flight publication for this note. */
+		async function remove(id) {
+			await run('DELETE FROM chunks WHERE generation=? AND note_id=?', [generation, identifier(id)]);
+			await run("UPDATE note_state SET state='deleted',revision=revision+1,source_fingerprint=NULL,observed_fingerprint=NULL,parent_id=NULL,error_code=NULL,retry_after=NULL WHERE note_id=?", [id]);
 		}
 		/**
 		 * Scan vectors in fixed-size row batches while retaining only the current top results.
@@ -163,9 +171,16 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 			info: () => queued(async () => ({ ...(await one('SELECT * FROM sync_state')), counts: await all('SELECT state,count(*) AS count FROM note_state GROUP BY state'), usage: await one('SELECT * FROM usage'), runtime: await one('SELECT * FROM runtime_state') })),
 			state: id => queued(() => one('SELECT * FROM note_state WHERE note_id=?', [identifier(id)])),
 			ids: () => queued(async () => (await all('SELECT note_id FROM note_state')).map(row => row.note_id)),
-			enqueue: (ids, cursor) => queued(() => tx(async () => {
+			/** Commit changed/deleted notes and their event cursor in the same transaction. */
+			enqueue: (ids, cursor, removeIds = []) => queued(() => tx(async () => {
 				for (const id of new Set(ids)) await enqueue(id);
+				for (const id of new Set(removeIds)) await remove(id);
 				if (cursor !== undefined) { requireValue(typeof cursor === 'string' && /^\d+$/.test(cursor), 'invalid_cursor'); await run('UPDATE sync_state SET event_cursor=?', [cursor]); }
+			})),
+			/** Persist a source cursor reset together with the requirement to restart the full scan. */
+			resetCursor: cursor => queued(() => tx(async () => {
+				requireValue(typeof cursor === 'string' && /^\d+$/.test(cursor), 'invalid_cursor');
+				await run('UPDATE sync_state SET event_cursor=?,rescan_checkpoint=NULL', [cursor]);
 			})),
 			observe: (note, hash) => queued(() => tx(async () => {
 				const row = await one('SELECT * FROM note_state WHERE note_id=?', [identifier(note.id)]);
@@ -173,7 +188,8 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 				await run('UPDATE note_state SET observed_fingerprint=? WHERE note_id=?', [hash, note.id]);
 			})),
 			checkpoint: value => queued(() => run('UPDATE sync_state SET rescan_checkpoint=?', [JSON.stringify(value)])),
-			due: (now, limit = 20) => queued(() => all("SELECT * FROM note_state WHERE state='pending' OR (state='error' AND coalesce(retry_after,0)<=?) ORDER BY coalesce(retry_after,0),note_id LIMIT ?", [now, limit])),
+			/** Terminal errors have no retry time and remain skipped until a changed observation or event. */
+			due: (now, limit = 20) => queued(() => all("SELECT * FROM note_state WHERE state='pending' OR (state='error' AND retry_after IS NOT NULL AND retry_after<=?) ORDER BY coalesce(retry_after,0),note_id LIMIT ?", [now, limit])),
 			publish: (note, revision, hash, values) => queued(() => tx(async () => {
 				const row = await one('SELECT revision FROM note_state WHERE note_id=?', [note.id]); if (row?.revision !== revision) return false;
 				if (values !== null) {
@@ -187,7 +203,7 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 				await run("UPDATE note_state SET state='indexed',source_fingerprint=?,observed_fingerprint=?,source_updated_time=?,parent_id=?,error_code=NULL,retry_after=NULL WHERE note_id=?", [hash, hash, note.updated_time, note.parent_id, note.id]);
 				return true;
 			})),
-			remove: id => queued(() => tx(async () => { await run('DELETE FROM chunks WHERE note_id=?', [identifier(id)]); await run("UPDATE note_state SET state='deleted',revision=revision+1,source_fingerprint=NULL,observed_fingerprint=NULL,parent_id=NULL,error_code=NULL,retry_after=NULL WHERE note_id=?", [id]); })),
+			remove: id => queued(() => tx(() => remove(id))),
 			fail: (id, revision, code, retryAfter) => queued(() => run("UPDATE note_state SET state='error',error_code=?,retry_after=? WHERE note_id=? AND revision=?", [code, retryAfter, id, revision])),
 			pause: (until, code) => queued(() => run('UPDATE runtime_state SET retry_after=?,last_error=?', [until, code])),
 			usage: (tokens, bytes) => queued(() => run('UPDATE usage SET input_tokens=input_tokens+?,prepared_bytes=prepared_bytes+?,requests=requests+1', [tokens ?? 0, bytes])),

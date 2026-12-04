@@ -10,8 +10,9 @@ export function chunkSettings(config = {}) {
 	return Object.freeze(result);
 }
 export const chunkFingerprint = config => digest(JSON.stringify(chunkSettings(config)));
+/** Whether a current note can contribute readable, non-conflict Markdown chunks. */
 export function isIndexable(note) {
-	return note && note.encryption_applied === 0 && !note.deleted_time && !note.is_locked && note.markup_language === 1 && typeof note.title === 'string' && typeof note.body === 'string';
+	return note && note.encryption_applied === 0 && !note.deleted_time && !note.is_locked && !note.is_conflict && note.markup_language === 1 && typeof note.title === 'string' && typeof note.body === 'string';
 }
 
 // Bound UTF-8 bytes, not an invented model token count. Version this rule in

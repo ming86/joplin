@@ -46,7 +46,7 @@ export function createEmbeddingTransport(config, fetchImpl = fetch) {
 				stage = 'http_response';
 				let cause;
 				try { await response.body?.cancel(); } catch (error) { cause = error; }
-				const code = response.status === 429 ? 'embedding_rate_limited' : response.status === 401 || response.status === 403 ? 'embedding_authorization_failed' : 'embedding_provider_unavailable';
+				const code = [400, 413, 422].includes(response.status) ? 'embedding_input_rejected' : response.status === 429 ? 'embedding_rate_limited' : response.status === 401 || response.status === 403 ? 'embedding_authorization_failed' : 'embedding_provider_unavailable';
 				const error = new ServiceError(code, false, code, { cause, diagnostics: diagnostics() });
 				const retry = response.headers.get('retry-after');
 				const delay = /^\d+$/.test(retry ?? '') ? Number(retry) * 1000 : Date.parse(retry) - Date.now();

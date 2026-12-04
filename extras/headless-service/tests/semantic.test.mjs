@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createEmbeddingTransport } from '../src/semantic/http.mjs';
 import { bindEmbeddingProvider, noteFingerprint, createAccountRegistry } from '../index.mjs';
-import { chunkNote, chunkSettings, fuseRanks } from '../src/semantic/chunks.mjs';
+import { chunkNote, chunkSettings, fuseRanks, isIndexable } from '../src/semantic/chunks.mjs';
 import { openSemanticStore } from '../src/semantic/store.mjs';
 import { createSemanticEngine } from '../src/semantic/engine.mjs';
 import { openMcpRuntime } from '../src/semantic/runtime.mjs';
@@ -22,7 +22,7 @@ async function fixture(t, options = {}) {
 	const dir = temporary(t); const args = { filename: path.join(dir, 'index.db'), accountId: 'alice', key: randomBytes(32).toString('hex'), sqliteModule, space, model: 'fake', ...options };
 	const store = await openSemanticStore(args); t.after(() => store.close());
 	let cursor = 0; const events = []; const notes = new Map([[noteId, { ...note, title: 'cats', body: 'feline searchable protected canary', parent_id: folderId }]]);
-	const change = (id = noteId) => { cursor++; events.push({ id: cursor, itemId: id, itemType: 1, type: 2 }); };
+	const change = (id = noteId, type = 2) => { cursor++; events.push({ id: cursor, itemId: id, itemType: 1, type }); };
 	const backend = {
 		async getNote(id) { if (!notes.has(id)) throw new ServiceError('not_found'); return { ...notes.get(id) }; },
 		async listNotes({ page, limit }) { const values = [...notes.values()].sort((a,b) => a.id.localeCompare(b.id)); return { items: structuredClone(values.slice((page-1)*limit, page*limit)), hasMore: values.length > page*limit }; },
@@ -32,9 +32,19 @@ async function fixture(t, options = {}) {
 	let calls = 0; let transport = async texts => { calls++; return vectorResponse(texts); };
 	const provider = bindEmbeddingProvider(space, (...a) => transport(...a));
 	let clock = Date.now();
-	const engine = createSemanticEngine({ accountId: 'alice', store, backend, provider, now: () => clock });
+	const engine = createSemanticEngine({ accountId: 'alice', store, backend, provider, chunks: options.chunks, now: () => clock });
 	t.after(() => engine.close());
 	return { args, store, engine, backend, notes, change, calls: () => calls, setTransport: fn => { transport = fn; }, advance: ms => { clock += ms; } };
+}
+
+/** Inspect persisted chunk rows directly, including rows hidden by pending/deleted note state. */
+async function storedChunkCount(args) {
+	const sqlite = createRequire(import.meta.url)(sqliteModule);
+	const db = await new Promise((resolve, reject) => { const instance = new sqlite.Database(args.filename, error => error ? reject(error) : resolve(instance)); });
+	try {
+		await new Promise((resolve, reject) => db.exec(`PRAGMA key = "x'${args.key}'"`, error => error ? reject(error) : resolve()));
+		return await new Promise((resolve, reject) => db.get('SELECT count(*) AS count FROM chunks', (error, row) => error ? reject(error) : resolve(row.count)));
+	} finally { await new Promise((resolve, reject) => db.close(error => error ? reject(error) : resolve())); }
 }
 
 test('UTF-8 chunks cover long multilingual notes, preserve codepoints, bound input and hash content', () => {
@@ -83,6 +93,12 @@ test('HTTP failures preserve bounded retry metadata without leaking provider pay
 	const url=await server(t, async (_req,res)=>{ res.writeHead(429,{'retry-after':'30'}); res.end('private diagnostic'); });
 	const p=bindEmbeddingProvider(space,createEmbeddingTransport({baseUrl:url,model:'fake',remoteProcessing:false}));
 	await assert.rejects(p.embed(['x'],'query'), e=>e.code==='embedding_rate_limited' && e.retryAfterMs===30000 && !JSON.stringify(e).includes('private'));
+});
+test('HTTP deterministic input failures stay distinct from quota, authorization and provider failures', async () => {
+	for (const [status, code] of [[400, 'embedding_input_rejected'], [413, 'embedding_input_rejected'], [422, 'embedding_input_rejected'], [429, 'embedding_rate_limited'], [401, 'embedding_authorization_failed'], [403, 'embedding_authorization_failed'], [500, 'embedding_provider_unavailable']]) {
+		const transport = createEmbeddingTransport({ baseUrl: 'http://localhost/v1', model: 'fake', remoteProcessing: false }, async () => new Response('private', { status }));
+		await assert.rejects(transport(['synthetic'], 'document'), error => error.code === code);
+	}
 });
 test('redirect, malformed body, timeout and cancellation fail boundedly', async t => {
 	let kind='redirect'; let redirected=0;
@@ -249,6 +265,88 @@ test('native provider outage recovers from persisted pending work without blocki
 	f.advance(60000); f.setTransport(async texts=>vectorResponse(texts));await f.engine.runOnce();assert.equal(f.engine.status().state,'ready');
 	assert.equal((await f.engine.search({query:'feline'})).items.length,1);
 });
+test('native deterministic note failures skip retries, preserve search and resume after edits', native, async t => {
+	for (const kind of ['http400', 'chunkLimit']) await t.test(kind, async t => {
+		const f = await fixture(t, { chunks: { maxBytes: 256, maxChunks: 1 } });
+		const good = 'c'.repeat(32);
+		f.notes.set(good, { ...note, id: good, title: 'cats', body: 'feline' });
+		f.notes.get(noteId).body = kind === 'chunkLimit' ? 'rejected '.repeat(100) : 'rejected';
+		const transport = createEmbeddingTransport({ baseUrl: 'http://localhost/v1', model: 'fake', remoteProcessing: false }, async (_url, options) => {
+			const input = JSON.parse(options.body).input;
+			return input.some(text => text.includes('rejected')) ? new Response('', { status: 400 }) : Response.json(vectorResponse(input));
+		});
+		f.setTransport(transport);
+		await f.engine.runOnce();
+		const failed = await f.store.state(noteId);
+		assert.equal(failed.state, 'error');
+		assert.equal(failed.error_code, kind === 'http400' ? 'embedding_input_rejected' : 'note_exceeds_chunk_limit');
+		assert.equal(failed.retry_after, null);
+		assert.equal((await f.store.info()).runtime.retry_after, 0);
+		assert.equal((await f.store.state(good)).state, 'indexed');
+		const result = await f.engine.search({ query: 'feline' });
+		assert.equal(result.executedMode, 'semantic');
+		assert.deepEqual(result.items.map(item => item.id), [good]);
+
+		// An unchanged full scan must not turn a terminal error back into pending work.
+		const calls = f.calls(); f.advance(600000);
+		await f.engine.runOnce({ rescan: true });
+		assert.equal(f.calls(), calls);
+		assert.deepEqual(await f.store.due(Date.now() + 86400000), []);
+		f.notes.get(noteId).body = 'feline edited'; f.change();
+		await f.engine.runOnce();
+		assert.equal((await f.store.state(noteId)).state, 'indexed');
+	});
+});
+test('native cursor reset clears the completed checkpoint before an interrupted first scan page', native, async t => {
+	const f = await fixture(t); await f.engine.runOnce();
+	await f.store.enqueue([], '999');
+	const list = f.backend.listNotes; const controller = new AbortController();
+	f.backend.listNotes = async () => { controller.abort(); throw new ServiceError('request_cancelled'); };
+	await f.engine.runOnce({ signal: controller.signal });
+	assert.equal((await f.store.info()).event_cursor, '0');
+	assert.equal((await f.store.info()).rescan_checkpoint, null);
+	await assert.rejects(f.store.resetCursor('bad'), /invalid_cursor/);
+	assert.equal((await f.store.info()).event_cursor, '0');
+	let scans = 0;
+	f.backend.listNotes = async (...args) => { scans++; return list(...args); };
+	await f.engine.runOnce();
+	assert.equal(scans, 1);
+	assert.equal(f.engine.status().initialScanComplete, true);
+	assert.equal(f.engine.status().state, 'ready');
+});
+test('native events erase stale chunks during provider backoff and conflicts stay out of search', native, async t => {
+	const f = await fixture(t);
+	const encrypted = 'c'.repeat(32), trashed = 'd'.repeat(32), conflict = 'e'.repeat(32), unchanged = 'f'.repeat(32);
+	for (const id of [encrypted, trashed, conflict, unchanged]) f.notes.set(id, { ...note, id, title: 'cats', body: 'feline', is_conflict: 0 });
+	const getNote = f.backend.getNote;
+	f.backend.getNote = async (id, signal, options) => { assert.deepEqual(options, { includeConflict: true }); return getNote(id, signal); };
+	await f.engine.runOnce();
+	assert.equal(await storedChunkCount(f.args), 5);
+	f.notes.get(conflict).is_conflict = 1;
+	assert.equal(isIndexable(f.notes.get(conflict)), false);
+	for (const mode of ['semantic', 'hybrid']) {
+		const result = await f.engine.search({ query: 'feline', mode });
+		assert.ok(result.items.length > 0);
+		assert.ok(result.items.every(item => item.id !== conflict && !Object.hasOwn(item, 'is_conflict')));
+	}
+
+	// Event commits remove physical chunk rows even while the provider cannot run.
+	await f.store.pause(Date.now() + 600000, 'embedding_rate_limited');
+	f.notes.delete(noteId); f.change(noteId, 3);
+	f.notes.get(encrypted).encryption_applied = 1; f.change(encrypted);
+	f.notes.get(trashed).deleted_time = 100; f.change(trashed);
+	f.change(conflict); f.change(unchanged, 3); f.change(unchanged, 1);
+	const calls = f.calls();
+	await f.engine.runOnce();
+	assert.equal(f.calls(), calls);
+	assert.equal(await storedChunkCount(f.args), 0);
+	assert.equal((await f.store.info()).event_cursor, '6');
+	for (const id of [noteId, encrypted, trashed, conflict]) assert.equal((await f.store.state(id)).state, 'deleted');
+	assert.equal((await f.store.state(unchanged)).state, 'pending');
+	await f.store.pause(0, null); await f.engine.runOnce();
+	assert.equal((await f.store.state(unchanged)).state, 'indexed');
+	assert.equal(await storedChunkCount(f.args), 1);
+});
 test('native API outage does not advance cursor; reconciliation failure is not an empty successful scan',native,async t=>{
 	const f=await fixture(t);await f.engine.runOnce();const before=await f.store.info();
 	const saved=f.backend.listNotes; f.backend.listNotes=async()=>{throw new ServiceError('backend_unavailable');};
@@ -256,7 +354,7 @@ test('native API outage does not advance cursor; reconciliation failure is not a
 	f.backend.listNotes=saved;await f.engine.runOnce({rescan:true});assert.equal(f.engine.status().state,'ready');
 });
 test('configured bad semantic key degrades optional search without breaking keyword API access',native,async t=>{
-	const dir=temporary(t); const url=await server(t,(_req,res)=>res.end(JSON.stringify({items:[note],has_more:false})));
+	const dir=temporary(t); const url=await server(t,(_req,res)=>res.end(JSON.stringify({items:[note],hasMore:false,total:1})));
 	const tokenFile=path.join(dir,'token');fs.writeFileSync(tokenFile,'synthetic',{mode:0o600}); const keyFile=path.join(dir,'key');fs.writeFileSync(keyFile,'bad-key',{mode:0o600});
 	const cfg=path.join(dir,'config.json');const a=account();
 	fs.writeFileSync(cfg,JSON.stringify({accountId:'alice',baseUrl:url,apiTokenFile:tokenFile,semantic:{enabled:true,keyFile,sqliteModule,embedding:a.embedding}}));
@@ -267,6 +365,9 @@ test('native serialized transactions roll back invalid event batch and cursor to
 	const f=await fixture(t);await f.engine.runOnce();const cursor=(await f.store.info()).event_cursor;
 	await assert.rejects(f.store.enqueue(['e'.repeat(32),'bad-id'],'999'),/invalid_note/);
 	assert.equal(await f.store.state('e'.repeat(32)),undefined);assert.equal((await f.store.info()).event_cursor,cursor);
+	await assert.rejects(f.store.enqueue([noteId],'999',['bad-id']),/invalid_note/);
+	assert.equal((await f.store.state(noteId)).state,'indexed');
+	assert.equal(await storedChunkCount(f.args),1);assert.equal((await f.store.info()).event_cursor,cursor);
 });
 test('native cancellation leaves pending work resumable and a source cursor reset triggers reconciliation',native,async t=>{
 	const f=await fixture(t);await f.engine.runOnce();f.notes.get(noteId).body='canine';f.change();

@@ -688,6 +688,8 @@ export interface JoplinBackend {
     getNote(id: string, signal?: AbortSignal, options?: {
         /** Omit the body and include private is_conflict for internal selection checks. */
         selectionMetadata?: boolean;
+        /** Include the native conflict flag with the public note fields. */
+        includeConflict?: boolean;
     }): Promise<Note & { is_conflict?: number }>;
     /** Create a note and its first native revision in one core transaction. */
     createNoteWithRevision(input: RevisionNoteCreateInput, signal?: AbortSignal): Promise<CreatedRevisionNote>;

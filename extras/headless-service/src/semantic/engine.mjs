@@ -32,8 +32,9 @@ export function createSemanticEngine({ accountId, backend, provider, store, chun
 		return info;
 	}
 	const aborted = signal => { if (signal?.aborted) throw new ServiceError('request_cancelled'); };
+	/** Fetch the private conflict flag used only to decide semantic eligibility. */
 	async function current(id, signal) {
-		try { return await backend.getNote(id, signal); } catch (error) { if (error.code === 'not_found') return null; throw error; }
+		try { return await backend.getNote(id, signal, { includeConflict: true }); } catch (error) { if (error.code === 'not_found') return null; throw error; }
 	}
 	async function reconcile(signal) {
 		const seen = new Set(); let page = 1;
@@ -86,7 +87,7 @@ export function createSemanticEngine({ accountId, backend, provider, store, chun
 			const head = await backend.changes(undefined, signal);
 			let cursor = info.event_cursor;
 			if (cursor === null || BigInt(cursor) > BigInt(head.cursor)) {
-				await store.enqueue([], head.cursor); cursor = head.cursor; forceRescan = true;
+				await store.resetCursor(head.cursor); cursor = head.cursor; forceRescan = true;
 			}
 			let checkpoint = {}; try { checkpoint = JSON.parse(info.rescan_checkpoint ?? '{}') ?? {}; } catch { /* rescan */ }
 			// A completed scan has no expiry; normal maintenance follows Joplin events.
@@ -94,13 +95,26 @@ export function createSemanticEngine({ accountId, backend, provider, store, chun
 			// Bounded change draining; the cursor and queued IDs commit together.
 			for (let i = 0; i < 10; i++) {
 				aborted(signal); const changes = await backend.changes(cursor, signal);
-				const ids = changes.items.filter(item => item.itemType === undefined || item.itemType === 1).map(item => identifier(item.itemId));
+				// Events arrive in cursor order. A later change can recreate a deleted note with the same ID.
+				const latestTypes = new Map();
+				for (const item of changes.items) {
+					if (item.itemType === undefined || item.itemType === 1) latestTypes.set(identifier(item.itemId), item.type);
+				}
+				const ids = [], removedIds = [];
+				for (const [id, type] of latestTypes) (type === 3 ? removedIds : ids).push(id);
 				requireValue(!changes.hasMore || changes.cursor !== cursor, 'invalid_backend_cursor');
-				await store.enqueue(ids, changes.cursor); cursor = changes.cursor;
+				await store.enqueue(ids, changes.cursor, removedIds); cursor = changes.cursor;
 				if (!changes.hasMore) break;
 			}
 			info = await store.info();
-			if (info.runtime.retry_after > now()) { await refresh(); return; }
+			if (info.runtime.retry_after > now()) {
+				// Provider backoff must not retain content that Joplin has made unreadable.
+				for (const job of await store.due(now())) {
+					aborted(signal);
+					if (!isIndexable(await current(job.note_id, signal))) await store.remove(job.note_id);
+				}
+				await refresh(); return;
+			}
 			for (const job of await store.due(now())) {
 				try {
 					await processNote(job, signal); failures = 0; await store.pause(0, null);
@@ -108,6 +122,9 @@ export function createSemanticEngine({ accountId, backend, provider, store, chun
 					aborted(signal);
 					logOperationError(error, { operation: 'semantic_index_note' });
 					const code = error instanceof ServiceError ? error.code : 'semantic_indexing_failed';
+					if (['embedding_input_rejected', 'note_exceeds_chunk_limit'].includes(code)) {
+						await store.fail(job.note_id, job.revision, code, null); continue;
+					}
 					failures = Math.min(failures + 1, 8);
 					const retryAt = now() + Math.max(Math.min(error.retryAfterMs ?? 0, 86400000), Math.min(300000, 1000 * 2 ** failures));
 					await store.fail(job.note_id, job.revision, code, retryAt);
@@ -166,7 +183,7 @@ export function createSemanticEngine({ accountId, backend, provider, store, chun
 			const all = mode === 'hybrid' && !failure ? fuseRanks(lexical, semantic, 100) : mode === 'hybrid' ? lexical.map(n => ({ ...n, provenance: 'keyword' })) : semantic;
 			return { accountId, requestedMode: mode, executedMode: failure ? mode === 'hybrid' ? 'keyword' : null : mode,
 				semantic: failure ? { ...engine.status(), state: 'degraded', reason: failure } : engine.status(),
-				items: all.slice(0, limit).map(n => ({ ...n, accountId })), hasMore: false,
+				items: all.slice(0, limit).map(({ is_conflict, ...note }) => ({ ...note, accountId })), hasMore: false,
 				candidateWindow: 100, truncated: all.length > limit, ...(notebookId ? { notebookId } : {}),
 			};
 		},
