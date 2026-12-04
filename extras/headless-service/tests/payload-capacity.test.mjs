@@ -13,7 +13,7 @@ function resourceRequest(id = 1) {
 
 /** Provide the session's required store contract with a focused resource-read implementation. */
 function resourceStore(read) {
-	return { exportNote() {}, read, list() { return []; }, close() {} };
+	return { exportNote() {}, exportText() {}, exportTexts() {}, read, list() { return []; }, close() {} };
 }
 
 test('payload capacity shares reservations and leaves ownership unchanged on rejection', t => {

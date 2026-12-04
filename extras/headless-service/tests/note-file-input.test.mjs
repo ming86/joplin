@@ -7,7 +7,7 @@ import { logOperationError } from '../src/diagnostics.mjs';
 import { createPayloadCapacity } from '../src/payload-capacity.mjs';
 
 /** Build a Node-compatible fake transport that connects through the supplied DNS callback. */
-function transport({ readerFactory = createNoteBodyFileReader, addresses = [{ address: '93.184.216.34', family: 4 }], chunks = [Buffer.from('body')], status = 200, stalled = false, dnsError = null, streamError = null } = {}) {
+function transport({ readerFactory = createNoteBodyFileReader, addresses = [{ address: '93.184.216.34', family: 4 }], chunks = [Buffer.from('body')], status = 200, headers = {}, stalled = false, dnsError = null, streamError = null } = {}) {
 	const seen = { lookups: 0, requests: 0, connected: false, requestDestroyed: false, response: null };
 	const read = readerFactory({
 		lookup(host, options, callback) {
@@ -37,6 +37,7 @@ function transport({ readerFactory = createNoteBodyFileReader, addresses = [{ ad
 					: chunks;
 				const response = stalled ? new Readable({ read() {} }) : Readable.from(source);
 				response.statusCode = status;
+				response.headers = headers;
 				seen.response = response;
 				callback(response);
 			});
@@ -65,7 +66,7 @@ test('downloads exact binary bytes across chunks without UTF-8 decoding', async 
 		readerFactory: createBinaryFileReader,
 		chunks: [bytes.subarray(0, 2), bytes.subarray(2, 6), bytes.subarray(6)],
 	});
-	const result = await read(file);
+	const result = await read({ ...file, download_url: 'https://files.example:443/note.md?signature=secret' });
 	assert.ok(Buffer.isBuffer(result));
 	assert.deepEqual(result, bytes);
 	assert.equal(seen.lookups, 1);
@@ -98,6 +99,7 @@ test('rejects non-HTTPS, credentials, and private or reserved IP literals before
 	const cases = [
 		['http://files.example/x', 'note_file_invalid_url'],
 		['https://user:password@files.example/x', 'note_file_invalid_url'],
+		['https://files.example:8443/f', 'note_file_invalid_url'],
 		...['127.0.0.1', '10.0.0.1', '169.254.169.254', '172.16.0.1', '192.168.1.1', '100.64.0.1', '0.0.0.0', '198.18.0.1', '192.0.2.1', '224.0.0.1', '[::1]', '[fc00::1]', '[fe80::1]', '[::ffff:127.0.0.1]', '[2001:db8::1]', '[2002:7f00:1::]'].map(host => [`https://${host}/x`, 'note_file_unsafe_url']),
 	];
 	for (const [download_url, code] of cases) {
@@ -136,6 +138,19 @@ test('rejects redirects and non-success responses without following another URL'
 		assert.equal(seen.requests, 1);
 		assert.equal(seen.response.destroyed, true);
 	}
+});
+
+test('rejects non-identity content encoding before reading the response body', async () => {
+	const { read, seen } = transport({ headers: { 'content-encoding': 'gzip' } });
+	await assert.rejects(read(file), error => {
+		assert.equal(error.code, 'note_file_download_failed');
+		assert.equal(error.diagnostics.path, 'client-file');
+		assert.equal(error.diagnostics.stage, 'response');
+		assert.equal(error.diagnostics.status, 200);
+		return true;
+	});
+	assert.equal(seen.requests, 1);
+	assert.equal(seen.response.destroyed, true);
 });
 
 test('maps DNS failures to safe errors', async () => {

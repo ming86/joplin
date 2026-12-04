@@ -58,7 +58,9 @@ function fileUrl(file) {
 		|| (file.file_name !== undefined && typeof file.file_name !== 'string')) throw new ServiceError('invalid_note_file_input');
 	let url;
 	try { url = new URL(file.download_url); } catch { throw new ServiceError('note_file_invalid_url'); }
-	if (url.protocol !== 'https:' || url.username || url.password) throw new ServiceError('note_file_invalid_url');
+	if (url.protocol !== 'https:' || url.username || url.password || (url.port !== '' && url.port !== '443')) {
+		throw new ServiceError('note_file_invalid_url');
+	}
 	const host = url.hostname.replace(/^\[|\]$/g, '');
 	if (isIP(host)) requirePublicAddress(host);
 	return url;
@@ -111,6 +113,12 @@ function createFileDownloader({ lookup = dnsLookup, request = httpsRequest } = {
 				req.end();
 			});
 			if (response.statusCode < 200 || response.statusCode >= 300) {
+				throw new ServiceError('note_file_download_failed', false, undefined, {
+					diagnostics: fileDiagnostics(startedAt, 'response', response.statusCode),
+				});
+			}
+			const enc = response.headers['content-encoding'];
+			if (enc !== undefined && enc.trim().toLowerCase() !== 'identity') {
 				throw new ServiceError('note_file_download_failed', false, undefined, {
 					diagnostics: fileDiagnostics(startedAt, 'response', response.statusCode),
 				});

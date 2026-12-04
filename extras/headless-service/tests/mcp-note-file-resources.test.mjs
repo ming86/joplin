@@ -141,6 +141,40 @@ test('MCP resource methods preserve protocol envelopes and shared HTTP-style sto
 	store.close();
 });
 
+test('attachment resource reads check the canonical URI before reading file bytes', async () => {
+	const resourceId = 'f'.repeat(32);
+	const filename = 'diagram résumé.png';
+	const canonicalUri = `joplin-resource://${resourceId}/${encodeURIComponent(filename)}`;
+	const calls = [];
+	const service = {
+		async getAttachment(id, signal) {
+			calls.push(['metadata', id, signal]);
+			return { id: resourceId, filename };
+		},
+		async readAttachment(id, signal) {
+			calls.push(['bytes', id, signal]);
+			return { id: resourceId, filename, mime: 'image/png', contentBase64: 'AQID' };
+		},
+	};
+	const session = createMcpSession(service, { stateless: true });
+	try {
+		const mismatched = await session.handle(modernRequest(1, 'resources/read', {
+			uri: `joplin-resource://${resourceId}/other.png`,
+		}));
+		assert.equal(mismatched.error.code, -32002);
+		assert.deepEqual(calls.map(([stage]) => stage), ['metadata']);
+
+		const readable = await session.handle(modernRequest(2, 'resources/read', { uri: canonicalUri }));
+		assert.equal(readable.result.contents[0].uri, canonicalUri);
+		assert.equal(readable.result.contents[0].blob, 'AQID');
+		assert.deepEqual(calls.map(([stage]) => stage), ['metadata', 'metadata', 'bytes']);
+		assert.equal(calls[1][2] instanceof AbortSignal, true);
+		assert.equal(calls[1][2], calls[2][2]);
+	} finally {
+		session.close();
+	}
+});
+
 test('HTTP exports a note file that a separate authenticated POST can read', async t => {
 	const body = 'First line\r\n\n📝 café — exact UTF-8 bytes\n';
 	const customBackend = backend();

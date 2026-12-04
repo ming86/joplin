@@ -4,6 +4,7 @@ import { createTools } from '../src/mcp/tools.mjs';
 import { registerGrepTools } from '../src/mcp/grep-tools.mjs';
 import { grepOutputSchemas } from '../src/mcp/grep-output-schemas.mjs';
 import { ServiceError } from '../src/errors.mjs';
+import { createGrepService } from '../src/grep.mjs';
 
 const noteId = 'a'.repeat(32);
 const notebookId = 'b'.repeat(32);
@@ -31,7 +32,9 @@ test('grep_notes publishes documented search and pagination inputs and read-only
 	assert.equal(definition.inputSchema.properties.case_sensitive.default, true);
 	assert.equal(definition.inputSchema.properties.include_descendants.default, true);
 	assert.equal(definition.inputSchema.properties.context_before.minimum, 0);
+	assert.equal(definition.inputSchema.properties.context_before.maximum, 100);
 	assert.equal(definition.inputSchema.properties.context_after.minimum, 0);
+	assert.equal(definition.inputSchema.properties.context_after.maximum, 100);
 	assert.equal(definition.inputSchema.properties.max_line_chars.minimum, 1);
 	assert.deepEqual(definition.inputSchema.properties.limit, {
 		type: 'integer', minimum: 1, maximum: 100, default: 20,
@@ -40,6 +43,12 @@ test('grep_notes publishes documented search and pagination inputs and read-only
 	assert.match(definition.description, /note bodies/);
 	assert.match(definition.description, /unioned/);
 	assert.match(definition.description, /revision_id usable with update_note/);
+});
+
+test('grep service rejects more than 100 lines of context on either side', async () => {
+	const service = createGrepService({ backend: () => ({}), permit() {}, accountId: 'alice' });
+	await assert.rejects(service.grepNotes({ pattern: 'hit', context_before: 101 }), error => error.code === 'invalid_grep_input');
+	await assert.rejects(service.grepNotes({ pattern: 'hit', context_after: 101 }), error => error.code === 'invalid_grep_input');
 });
 
 test('grep_notes forwards defaults and explicit empty selectors to the service with the request signal', async () => {

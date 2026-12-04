@@ -489,6 +489,7 @@ test('a two-megabyte export, file edit, guarded save, and re-export preserve exa
 					editedBytes.subarray(17, 100003), editedBytes.subarray(100003),
 				]);
 				response.statusCode = 200;
+				response.headers = {};
 				callback(response);
 			});
 			return request;

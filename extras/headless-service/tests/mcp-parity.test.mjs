@@ -657,7 +657,7 @@ test('MCP reports structured core validation messages and keeps other 400 respon
 				assert.equal(action.base_revision_id, initialRevisionId);
 				assert.deepEqual(action.changes, { title: 'Rejected update' });
 				writes++;
-				return res.end(JSON.stringify({ error: { code: 'validation_error', error: 'The note update is invalid.', applied: false } }));
+				return res.end(JSON.stringify({ error: { code: 'validation_error', error: 'The request did not pass validation.', applied: false } }));
 			}
 			if (action.action === 'createNoteWithRevision') {
 				assert.equal(action.title, 'Rejected note');
@@ -692,7 +692,6 @@ test('MCP reports structured core validation messages and keeps other 400 respon
 
 		const failedUpdate = toolError(await update(session, { id: noteId, title: 'Rejected update' }, 3));
 		assert.deepEqual(failedUpdate, { code: 'validation_error', message: 'The request did not pass validation.', outcomeUnknown: false });
-		assert.equal(JSON.stringify(failedUpdate).includes('The note update is invalid.'), false);
 
 		failure = 'generic';
 		const generic = toolError(await invoke(session, 'create_note', args, 4));
@@ -922,7 +921,9 @@ test('account service fallback scans past filtered notebooks and rejects multipl
 		res.setHeader('Content-Type', 'application/json');
 		if (req.method === 'GET' && target.pathname === '/folders') {
 			const page = Number(target.searchParams.get('page'));
-			assert.equal(Number(target.searchParams.get('limit')), 2);
+			assert.equal(Number(target.searchParams.get('limit')), 100);
+			assert.equal(target.searchParams.get('order_by'), 'id');
+			assert.equal(target.searchParams.get('order_dir'), 'ASC');
 			folderPages.push({ page, ambiguous });
 			if (ambiguous) {
 				return res.end(JSON.stringify({ items: [

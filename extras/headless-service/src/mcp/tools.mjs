@@ -210,6 +210,16 @@ function matchesSubschema(subschema, args, path) {
 	return validateArguments(subschema, args, path) === null;
 }
 
+/** Count Unicode code points only up to the bound needed for string-length validation. */
+function countCodePointsBounded(value, limit) {
+	let count = 0;
+	for (const _ of value) {
+		count++;
+		if (count > limit) return count;
+	}
+	return count;
+}
+
 /** Validate the JSON Schema subset used by this fixed tool catalog; returns null when valid or a diagnostic message. */
 function validateArguments(schema, args, path = '') {
 	if (!args || typeof args !== 'object' || Array.isArray(args)) {
@@ -269,7 +279,9 @@ function validateValue(rule, value, fieldPath) {
 	if (rule.type === 'string') {
 		if (typeof value !== 'string') return `Invalid argument '${fieldPath}': must be a string.`;
 		if (rule.minLength !== undefined || rule.maxLength !== undefined) {
-			const length = [...value].length;
+			const length = rule.minLength === 1 && rule.maxLength === undefined
+				? (value.length < 1 ? 0 : 1)
+				: countCodePointsBounded(value, rule.maxLength ?? rule.minLength);
 			if (rule.minLength !== undefined && length < rule.minLength) {
 				return `Invalid argument '${fieldPath}': must have at least ${rule.minLength} character(s).`;
 			}
@@ -397,6 +409,7 @@ function makeSnippet(bodyText, query) {
  * @param {boolean} [options.allowAttachmentWrites=true] Keeps attachment mutation tools available when general writes are enabled.
  */
 export function createTools(service, { allowWrites = false, allowAttachmentWrites = true, noteFileResources, readBodyFile = readNoteBodyFile, readFile = readBinaryFile, payloadCapacity = createPayloadCapacity() } = {}) {
+	if (typeof allowWrites !== 'boolean' || typeof allowAttachmentWrites !== 'boolean') throw new Error('invalid_mcp_write_flags');
 	const present = createAccountResultPresenter(service);
 	// Direct tool users allocate a snapshot store only when a file is requested.
 	let fileResources = noteFileResources;
@@ -855,7 +868,11 @@ Each source sequence must match once; hunks must be ordered and nonoverlapping. 
 				} else if (known && code === 'resource_capacity_exceeded') {
 					safeMessage = error.message;
 				} else if (known) {
-					if (revisionToolNames.has(name)
+					if (name === 'update_note' && code === 'validation_error' && error.message !== error.code) {
+						safeMessage = error.message;
+					} else if (name === 'create_note' && code === 'validation_error') {
+						safeMessage = revisionErrorMessages.get(code);
+					} else if (revisionToolNames.has(name)
 						|| (name === 'create_note' && (code.startsWith('note_file_') || code === 'invalid_note_file_input'))) {
 						safeMessage = revisionErrorMessages.get(code);
 					} else if (conflictToolNames.has(name)) {

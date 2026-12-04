@@ -55,8 +55,12 @@ test('Trash MCP tools use compact inputs, document restore behavior, and honor w
 		async restoreNote(input, signal) { calls.push(['note', input, signal]); return { accountId: 'alice', id: noteId, parent_id: '', restored: true }; },
 		async restoreNotebook(input, signal) { calls.push(['notebook', input, signal]); return { accountId: 'alice', id: notebookId, parent_id: '', restored: true }; },
 	};
+	const defaultTools = new Map();
+	registerTrashTools((name, ...args) => defaultTools.set(name, args), service);
+	assert.deepEqual([...defaultTools.keys()], ['list_trash']);
+
 	const tools = new Map();
-	registerTrashTools((name, description, inputSchema, run, annotations) => tools.set(name, { description, inputSchema, run, annotations }), service);
+	registerTrashTools((name, description, inputSchema, run, annotations) => tools.set(name, { description, inputSchema, run, annotations }), service, { allowWrites: true });
 	assert.deepEqual([...tools.keys()], ['list_trash', 'restore_note', 'restore_notebook']);
 	assert.equal(tools.get('list_trash').annotations.readOnlyHint, true);
 	assert.equal(tools.get('restore_note').annotations.readOnlyHint, false);

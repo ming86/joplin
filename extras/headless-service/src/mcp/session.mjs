@@ -98,6 +98,7 @@ export function completeResult(result, version, { includeIcons = false } = {}) {
  * @returns {object} Session request handler and cleanup operations.
  */
 export function createMcpSession(service, { allowWrites = false, allowAttachmentWrites = true, semanticEnabled, maxConcurrent = 8, stateless = false, noteFileResources: sharedNoteFileResources, payloadCapacity = createPayloadCapacity() } = {}) {
+	if (typeof allowWrites !== 'boolean' || typeof allowAttachmentWrites !== 'boolean') throw new Error('invalid_mcp_write_flags');
 	if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 32) throw new Error('invalid_concurrency');
 	if (typeof stateless !== 'boolean') throw new Error('invalid_stateless_mode');
 	if (semanticEnabled !== undefined && typeof semanticEnabled !== 'boolean') throw new Error('invalid_semantic_flag');
@@ -105,6 +106,7 @@ export function createMcpSession(service, { allowWrites = false, allowAttachment
 	const ownsNoteFileResources = sharedNoteFileResources === undefined;
 	const noteFileResources = ownsNoteFileResources ? createNoteFileResources({ payloadCapacity }) : sharedNoteFileResources;
 	if (!noteFileResources || typeof noteFileResources.exportNote !== 'function'
+		|| typeof noteFileResources.exportText !== 'function' || typeof noteFileResources.exportTexts !== 'function'
 		|| typeof noteFileResources.read !== 'function' || typeof noteFileResources.list !== 'function'
 		|| typeof noteFileResources.close !== 'function') throw new Error('invalid_note_file_resources');
 	const instructions = buildInstructions({ allowWrites, allowAttachmentWrites, semanticEnabled });
@@ -188,6 +190,11 @@ export function createMcpSession(service, { allowWrites = false, allowAttachment
 				const context = { controller, modern, cancelled: false };
 				active.set(id, context);
 				try {
+					if (typeof service.getAttachment === 'function') {
+						const metadata = await service.getAttachment(match[1], controller.signal);
+						const canonicalUri = `joplin-resource://${metadata.id}/${encodeURIComponent(metadata.filename)}`;
+						if (params.uri !== canonicalUri) return rpcError(id, -32002, 'Resource unavailable');
+					}
 					const attachment = await service.readAttachment(match[1], controller.signal, payloadContext.responsePayload);
 					const canonicalUri = `joplin-resource://${attachment.id}/${encodeURIComponent(attachment.filename)}`;
 					if (params.uri !== canonicalUri) return rpcError(id, -32002, 'Resource unavailable');
@@ -200,7 +207,7 @@ export function createMcpSession(service, { allowWrites = false, allowAttachment
 						logOperationError(error, { operation: 'mcp_resources_read' });
 						return rpcError(id, -32000, error.message, { code: error.code });
 					}
-					if (error instanceof ServiceError && ['attachment_unavailable', 'attachment_file_unavailable', 'not_found', 'invalid_note_or_notebook_id'].includes(error.code)) {
+					if (error instanceof ServiceError && ['attachment_unavailable', 'not_found', 'invalid_note_or_notebook_id'].includes(error.code)) {
 						return rpcError(id, -32002, 'Resource unavailable');
 					}
 					logOperationError(error, { operation: 'mcp_resources_read' });

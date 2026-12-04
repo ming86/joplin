@@ -13,6 +13,8 @@ const unavailableNoteCodes = new Set(['not_found', 'note_unavailable']);
 const debug = debuglog('joplin-headless');
 /** Maximum pattern code points, matching the MCP JSON Schema string length. */
 const MAX_PATTERN_LENGTH = 1024;
+/** Maximum source lines included around a match, matching the MCP schema. */
+const MAX_CONTEXT_LINES = 100;
 
 /** Reject oversized patterns without copying the full string into an array. */
 function validatePattern(pattern) {
@@ -172,8 +174,8 @@ export function createGrepService({ backend, permit, accountId, regexTimeoutMs }
 			requireValue(typeof caseSensitive === 'boolean', 'invalid_grep_input');
 			const beforeCount = input.context_before ?? 0;
 			const afterCount = input.context_after ?? 0;
-			requireValue(Number.isSafeInteger(beforeCount) && beforeCount >= 0
-				&& Number.isSafeInteger(afterCount) && afterCount >= 0, 'invalid_grep_input');
+			requireValue(Number.isSafeInteger(beforeCount) && beforeCount >= 0 && beforeCount <= MAX_CONTEXT_LINES
+				&& Number.isSafeInteger(afterCount) && afterCount >= 0 && afterCount <= MAX_CONTEXT_LINES, 'invalid_grep_input');
 			const maxLineChars = input.max_line_chars;
 			if (maxLineChars !== undefined) requireValue(Number.isSafeInteger(maxLineChars) && maxLineChars > 0, 'invalid_grep_input');
 			const page = input.page ?? 1;

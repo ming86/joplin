@@ -112,7 +112,7 @@ function readBody(req, requestPayload, signal) {
 			settled = true;
 			parts = [];
 			clean();
-			req.resume();
+			req.pause();
 			reject(error);
 		}
 		/** Account for each actual chunk before retaining it. */
@@ -162,18 +162,23 @@ function capacityError(id, error) {
  * @returns {Promise<object>} Listener address and close operation.
  */
 export async function startMcpHttpServer({ service, allowWrites = false, allowAttachmentWrites = true, semanticEnabled, bearerToken, listenHost = '127.0.0.1', listenPort = 0, allowedOrigins = [], payloadCapacity = createPayloadCapacity() }) {
+	if (typeof allowWrites !== 'boolean' || typeof allowAttachmentWrites !== 'boolean') throw new Error('invalid_mcp_write_flags');
 	if (typeof bearerToken !== 'string' || !bearerToken || /\s/.test(bearerToken)) throw new Error('invalid_mcp_http_token');
 	if (!Number.isInteger(listenPort) || listenPort < 0 || listenPort > 65535) throw new Error('invalid_mcp_http_port');
 	if (typeof listenHost !== 'string' || !listenHost.trim()) throw new Error('invalid_mcp_http_host');
 	if (!Array.isArray(allowedOrigins) || !allowedOrigins.every(validOrigin)) throw new Error('invalid_mcp_http_origins');
 	const expectedCredential = credentialDigest(`Bearer ${bearerToken}`);
 	const origins = new Set(allowedOrigins);
+	// Populate exact listener authorities after an ephemeral port has been assigned.
+	const hosts = new Set();
 	// Share one store across per-POST sessions so exports survive later reads; server shutdown clears it.
 	const noteFileResources = createNoteFileResources({ payloadCapacity });
 	const sessions = new Set();
 	const collectors = new Set();
 	let admissions = 0;
 	const probes = new Set();
+	/** Share one in-flight account probe across concurrent readiness requests. */
+	let readyzProbe;
 	const pending = new Set();
 	let closing = false;
 	let closePromise;
@@ -188,6 +193,7 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 	/** Route each request while keeping transport and backend error details separate. */
 	async function handle(req, res) {
 		if (closing) return respond(res, 503, { error: 'server_closing' });
+		if (typeof req.headers.host !== 'string' || !hosts.has(req.headers.host.toLowerCase())) return respond(res, 403, { error: 'host_not_allowed' });
 		if (!['/healthz', '/readyz', '/mcp'].includes(req.url)) return respond(res, 404, { error: 'not_found' });
 		if (req.url === '/mcp' && !timingSafeEqual(expectedCredential, credentialDigest(req.headers.authorization ?? ''))) {
 			return respond(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
@@ -196,16 +202,21 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 		if (req.url !== '/mcp') {
 			if (req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
 			if (req.url === '/healthz') return respond(res, 200, { ok: true });
-			const controller = new AbortController();
-			probes.add(controller);
-			try {
-				await service.listNoteSummaries({ limit: 1 }, controller.signal);
-				respond(res, 200, { ready: true });
-			} catch (error) {
-				logOperationError(error, { operation: 'readyz' });
-				respond(res, 503, { ready: false });
+			if (!readyzProbe) {
+				const controller = new AbortController();
+				probes.add(controller);
+				readyzProbe = (async () => {
+					try {
+						await service.listNoteSummaries({ limit: 1 }, controller.signal);
+						return true;
+					} catch (error) {
+						logOperationError(error, { operation: 'readyz' });
+						return false;
+					} finally { probes.delete(controller); }
+				})().finally(() => { readyzProbe = undefined; });
 			}
-			finally { probes.delete(controller); }
+			const ready = await readyzProbe;
+			respond(res, ready ? 200 : 503, { ready });
 			return;
 		}
 		if (req.method !== 'POST') return respond(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
@@ -229,8 +240,11 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 			let message;
 			try { message = await readBody(req, requestPayload, collector.signal); }
 			catch (error) {
-				if (error instanceof ServiceError && error.code === 'resource_capacity_exceeded') return respond(res, 503, capacityError(null, error));
-				return respond(res, closing ? 503 : 400, closing ? { error: 'server_closing' } : rpcError(null, -32700, 'Parse error'));
+				// Flush the error, then close instead of draining an unbounded rejected body.
+				res.once('finish', () => req.socket?.destroy());
+				const headers = { Connection: 'close' };
+				if (error instanceof ServiceError && error.code === 'resource_capacity_exceeded') return respond(res, 503, capacityError(null, error), headers);
+				return respond(res, closing ? 503 : 400, closing ? { error: 'server_closing' } : rpcError(null, -32700, 'Parse error'), headers);
 			}
 			finally { collectors.delete(collector); }
 			const kind = envelopeKind(message);
@@ -288,6 +302,8 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 	server.requestTimeout = 15000;
 	server.headersTimeout = 10000;
 	server.keepAliveTimeout = 5000;
+	server.timeout = 130_000;
+	server.maxConnections = 64;
 	server.maxRequestsPerSocket = 100;
 	await new Promise((resolve, reject) => {
 		/** Remove the startup rejection listener once the socket is listening. */
@@ -297,6 +313,9 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 	});
 	const port = server.address().port;
 	const urlHost = listenHost.includes(':') ? `[${listenHost}]` : listenHost;
+	for (const host of ['localhost', '127.0.0.1', '[::1]']) hosts.add(`${host}:${port}`);
+	if (!['0.0.0.0', '::'].includes(listenHost)) hosts.add(`${urlHost.toLowerCase()}:${port}`);
+	if (port === 80 || port === 443) for (const host of ['localhost', '127.0.0.1']) hosts.add(host);
 	return {
 		baseUrl: `http://${urlHost}:${port}`,
 		port,

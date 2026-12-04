@@ -11,7 +11,11 @@ try {
 	socket = await connectPrivateSocket(c.socketPath);
 	const hello = firstLine(socket, { maxBytes: 512 }); socket.write(JSON.stringify({ token }) + '\n');
 	requireValue((await hello)?.authenticated === true, 'mcp_authentication_failed');
-	const done = new Promise(resolve => { socket.once('close', resolve); socket.once('error', () => { process.exitCode = 1; resolve(); }); });
+	const done = new Promise(resolve => {
+		if (socket.destroyed || socket.closed) return resolve();
+		socket.once('close', resolve);
+		socket.once('error', () => { process.exitCode = 1; resolve(); });
+	});
 	const stop = () => socket.destroy(); process.once('SIGTERM', stop); process.once('SIGINT', stop);
 	process.stdout.on('error', stop); process.stdin.on('error', stop);
 	socket.pipe(process.stdout); process.stdin.pipe(socket); socket.resume();

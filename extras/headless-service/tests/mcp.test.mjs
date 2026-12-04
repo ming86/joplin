@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createAccountRegistry, ServiceError } from '../index.mjs';
 import { createMcpSession } from '../mcp.mjs';
+import { createTools } from '../src/mcp/tools.mjs';
 import { serveStdio } from '../src/mcp/stdio.mjs';
 import { loadMcpConfig } from '../src/mcp/config.mjs';
 import { account, backend, headlessStatus, noteId, folderId, server, readJson } from './fixtures.mjs';
@@ -20,6 +21,59 @@ function session(options, customBackend = backend(), config = account(), factori
 	return createMcpSession(createAccountRegistry([config], { makeBackend: () => customBackend, ...factories }).forPrincipal(config.id, config.id), options);
 }
 async function ready(s) { await s.handle(initialize('2025-11-25')); await s.handle({ jsonrpc: '2.0', method: 'notifications/initialized' }); }
+
+test('MCP string validation bounds Unicode counting and avoids expanding large strings', async () => {
+	const observed = [];
+	const tools = createTools({
+		async search(input) {
+			observed.push(['search', input.query.length]);
+			return { items: [], total: 0, page: 1, limit: 20, hasMore: false, executedMode: 'keyword' };
+		},
+		async grepNotes(input) {
+			observed.push(['grep', input.pattern.length]);
+			return { items: [], total: 0, page: 1, limit: 20, hasMore: false };
+		},
+	});
+
+	const largeQuery = 'q'.repeat(2 * 1024 * 1024);
+	assert.equal((await tools.call('search_notes', { query: largeQuery })).isError, false);
+	assert.deepEqual(observed[0], ['search', largeQuery.length]);
+
+	const maximumPattern = '😀'.repeat(1024);
+	assert.equal((await tools.call('grep_notes', { pattern: maximumPattern })).isError, false);
+	const overlong = await tools.call('grep_notes', { pattern: `${maximumPattern}😀` });
+	assert.equal(overlong.isError, true);
+	assert.equal(toolError(overlong).code, 'invalid_tool_arguments');
+	assert.equal(observed.length, 2, 'overlong Unicode patterns do not reach the search service');
+});
+
+test('MCP constructors reject invalid write flags and incomplete note-file stores', () => {
+	for (const options of [{ allowWrites: 'false' }, { allowAttachmentWrites: 0 }]) {
+		assert.throws(() => createMcpSession({}, options), { message: 'invalid_mcp_write_flags' });
+		assert.throws(() => createTools({}, options), { message: 'invalid_mcp_write_flags' });
+	}
+
+	const commonMethods = { exportNote() {}, read() {}, list() {}, close() {} };
+	for (const noteFileResources of [
+		{ ...commonMethods, exportTexts() {} },
+		{ ...commonMethods, exportText() {} },
+	]) {
+		assert.throws(() => createMcpSession({}, { noteFileResources }), { message: 'invalid_note_file_resources' });
+	}
+});
+
+test('MCP update_note preserves specific validation messages', async () => {
+	const message = 'The supplied note title is invalid.';
+	const tools = createTools({
+		async updateNoteWithRevision() { throw new ServiceError('validation_error', false, message); },
+	}, { allowWrites: true });
+	const result = await tools.call('update_note', {
+		id: noteId,
+		base_revision_id: 'b'.repeat(32),
+		body: 'Changed body',
+	});
+	assert.deepEqual(toolError(result), { code: 'validation_error', message, outcomeUnknown: false });
+});
 
 test('MCP negotiates both pinned versions; unknown version proposes supported version', async () => {
 	for (const version of ['2025-11-25', '2025-06-18', '2099-01-01']) {

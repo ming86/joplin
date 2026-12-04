@@ -12,7 +12,7 @@ const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotent
 const restoreAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
 /** Register Trash inspection and optional restore tools. */
-export function registerTrashTools(add, service, { allowWrites = true } = {}) {
+export function registerTrashTools(add, service, { allowWrites = false } = {}) {
 	add('list_trash',
 		'List deleted notes and notebooks in Trash, newest first (metadata only; encrypted titles masked).',
 		object({

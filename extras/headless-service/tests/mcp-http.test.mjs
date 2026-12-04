@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { createAccountRegistry, ServiceError } from '../index.mjs';
 import { startMcpHttpServer } from '../src/mcp/http.mjs';
+import { createPayloadCapacity } from '../src/payload-capacity.mjs';
 import { account, backend, initialRevisionId, note, noteId, folderId } from './fixtures.mjs';
 
 const token = 'test-http-token';
@@ -84,6 +85,27 @@ test('HTTP MCP enforces bearer credentials, exact origins and POST-only access',
 	}
 });
 
+test('HTTP MCP validates listener hosts and closes rejected oversized bodies', async t => {
+	const server = await start(t, backend(), { payloadCapacity: createPayloadCapacity({ limitBytes: 128 }) });
+	const rejected = await exchange(server, request(1, 'ping'), { headers: { Host: 'other.example' } });
+	assert.equal(rejected.status, 403);
+	assert.deepEqual(rejected.json, { error: 'host_not_allowed' });
+	for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+		const response = await exchange(server, request(1, 'ping'), { headers: { Host: `${host}:${server.port}` } });
+		assert.equal(response.status, 200);
+	}
+	const oversized = await exchange(server, undefined, { raw: 'x'.repeat(256), headers: { Connection: 'keep-alive' } });
+	assert.equal(oversized.status, 503);
+	assert.equal(oversized.json.error.data.code, 'resource_capacity_exceeded');
+	assert.equal(oversized.headers.connection, 'close');
+});
+
+test('HTTP MCP rejects nonboolean write permissions before opening a listener', async () => {
+	for (const options of [{ allowWrites: 'false' }, { allowAttachmentWrites: 1 }]) {
+		await assert.rejects(startMcpHttpServer({ service: {}, bearerToken: token, ...options }), /invalid_mcp_write_flags/);
+	}
+});
+
 test('HTTP MCP accepts notifications and client responses with empty 202 replies', async t => {
 	let writes = 0;
 	const b = backend();
@@ -148,6 +170,33 @@ test('HTTP readiness checks backend availability while liveness remains healthy'
 	const ready = await exchange(server, undefined, { method: 'GET', path: '/readyz' });
 	assert.equal(ready.status, 503);
 	assert.deepEqual(ready.json, { ready: false });
+});
+
+test('HTTP readiness shares one backend probe across concurrent requests and probes again afterward', { timeout: 10000 }, async t => {
+	const b = backend();
+	const entered = deferred();
+	const release = deferred();
+	let calls = 0;
+	b.listNoteSummaries = async () => {
+		calls++;
+		entered.resolve();
+		await release.promise;
+		return { items: [], hasMore: false };
+	};
+	const server = await start(t, b);
+	t.after(() => release.resolve());
+	const active = Array.from({ length: 3 }, () => exchange(server, undefined, { method: 'GET', path: '/readyz' }));
+	await entered.promise;
+	// A separate liveness round trip lets the listener admit the queued readiness requests.
+	assert.equal((await exchange(server, undefined, { method: 'GET', path: '/healthz' })).status, 200);
+	assert.equal(calls, 1);
+	release.resolve();
+	for (const response of await Promise.all(active)) {
+		assert.equal(response.status, 200);
+		assert.deepEqual(response.json, { ready: true });
+	}
+	assert.equal((await exchange(server, undefined, { method: 'GET', path: '/readyz' })).status, 200);
+	assert.equal(calls, 2);
 });
 
 test('HTTP shutdown aborts the dispatched account operation', { timeout: 10000 }, async t => {

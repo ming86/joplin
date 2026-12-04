@@ -298,6 +298,8 @@ Copy `scripts/mcp-http.example.json` to an absolute private configuration path a
 
 `listenHost` defaults to `127.0.0.1` and `listenPort` to `41191`. `allowedOrigins` defaults to `[]`; when a request supplies an `Origin` header, it must exactly match one of the configured HTTP(S) origins. Requests without an `Origin` header are allowed by this check. Origin matching is not authentication. The optional semantic settings are described in [semantic.md](semantic.md).
 
+`allowedOrigins` enforces the `Origin` check on `POST /mcp`. An upstream proxy such as `cloudflare-mcp-worker` owns CORS preflight (`OPTIONS`) and `Access-Control-Allow-Origin` responses.
+
 The HTTP sidecar expects its own bearer token. For the deployed public connector, the Worker validates the client's OAuth credential, supplies the configured private bearer token, and forwards requests over Workers VPC. Clients do not send the sidecar credential directly. The Worker deployment and its Google OIDC sign-in are separate from the sidecar. See the [Worker guide](../../cloudflare-mcp-worker/README.md).
 
 Run the HTTP launcher with the absolute config path:
