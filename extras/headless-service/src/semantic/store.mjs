@@ -169,7 +169,7 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 		}
 		return Object.freeze({
 			accountId, generation, spaceFingerprint: fingerprint,
-			info: () => queued(async () => ({ ...(await one('SELECT * FROM sync_state')), counts: await all('SELECT state,count(*) AS count FROM note_state GROUP BY state'), usage: await one('SELECT * FROM usage'), runtime: await one('SELECT * FROM runtime_state') })),
+			info: () => queued(async () => ({ ...(await one('SELECT * FROM sync_state')), counts: await all("SELECT state,count(*) AS count,min(CASE WHEN retry_after IS NULL THEN error_code END) AS terminal_error_code FROM note_state GROUP BY state"), usage: await one('SELECT * FROM usage'), runtime: await one('SELECT * FROM runtime_state') })),
 			state: id => queued(() => one('SELECT * FROM note_state WHERE note_id=?', [identifier(id)])),
 			ids: () => queued(async () => (await all("SELECT note_id FROM note_state WHERE state != 'deleted'")).map(row => row.note_id)),
 			/** Commit changed/deleted notes and their event cursor in the same transaction. */

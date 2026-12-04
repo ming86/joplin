@@ -31,10 +31,23 @@ test('relevance preparation waits for the provider retry time instead of polling
 test('relevance preparation fails immediately for terminal degraded states including paused authorization failures', async () => {
 	for (const state of [
 		{ state: 'degraded', reason: 'embedding_input_rejected' },
+		{ state: 'degraded', reason: 'note_exceeds_chunk_limit' },
 		{ state: 'degraded', reason: 'embedding_authorization_failed', providerRetryAt: Date.now() + 60000 },
 	]) {
 		let calls = 0;
 		await assert.rejects(prepareSemanticCheck({ engine: { status: () => state, async runOnce() { calls++; } } }, 2000), { code: state.reason });
 		assert.equal(calls, 1);
+	}
+});
+
+test('relevance preparation waits for recoverable and unknown degradation without a provider pause', async () => {
+	for (const reason of ['backend_unavailable', 'semantic_store_error', undefined]) {
+		let calls = 0;
+		const runtime = { engine: {
+			status: () => calls === 1 ? { state: 'degraded', ...(reason ? { reason } : {}) } : { state: 'ready' },
+			async runOnce() { calls++; },
+		} };
+		assert.equal((await prepareSemanticCheck(runtime, 2000)).state, 'ready');
+		assert.equal(calls, 2);
 	}
 });

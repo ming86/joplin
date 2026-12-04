@@ -26,9 +26,11 @@ export function createSemanticEngine({ accountId, backend, provider, store, chun
 	async function refresh() {
 		const info = await store.info(); const counts = Object.fromEntries(info.counts.map(row => [row.state, row.count]));
 		let checkpoint = {}; try { checkpoint = JSON.parse(info.rescan_checkpoint ?? '{}') ?? {}; } catch { /* incomplete scan will restart */ }
+		// Preserve cycle/provider reasons; otherwise expose a persisted terminal note failure.
+		const reason = cycleError ?? info.runtime.last_error ?? info.counts.find(row => row.state === 'error')?.terminal_error_code;
 		status = {
 			state: cycleError || (counts.error ?? 0) > 0 || info.runtime.retry_after > now() ? 'degraded' : !checkpoint.completedAt || counts.pending || hasMoreChanges ? 'indexing' : 'ready',
-			...(cycleError || info.runtime.last_error ? { reason: cycleError ?? info.runtime.last_error } : {}),
+			...(reason ? { reason } : {}),
 			embeddingSpaceId: provider.space.id, generation: store.generation, initialScanComplete: !!checkpoint.completedAt,
 			pendingNotes: counts.pending ?? 0, indexedNotes: counts.indexed ?? 0, failedNotes: counts.error ?? 0,
 			lastReconciledAt: checkpoint.completedAt ?? null, providerRetryAt: info.runtime.retry_after || null,
