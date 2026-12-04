@@ -13,7 +13,7 @@ import { StdioTestClient } from '../scripts/lib/stdio-client.mjs';
 const connectEntry=fileURLToPath(new URL('../mcp-connect.mjs',import.meta.url));
 async function mcp(t,a,connection=a.connection){const c=new StdioTestClient(connection,connectEntry,{timeoutMs:5000});t.after(()=>c.close());await c.initialize();return c;}
 
-test('fleet: two real worker processes route web/clipper/MCP to separate synthetic cores, even for identical note IDs',async t=>{
+test('fleet: two real worker processes route web/clipper/MCP to separate synthetic cores, even for identical note IDs', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t),fleet=await f.start();const[a,b]=f.accounts;
  const [as,bs]=await Promise.all([running(fleet,'alice'),running(fleet,'bob')]);assert.notEqual(as.corePid,bs.corePid);assert.notEqual(as.workerPid,bs.workerPid);
  const [al,bl]=await Promise.all([login(a),login(b)]);assert.equal(al.status,200);assert.equal(bl.status,200);assert.notEqual(al.cookie.split('=')[0],bl.cookie.split('=')[0]);
@@ -40,7 +40,7 @@ test('fleet: two real worker processes route web/clipper/MCP to separate synthet
  await am.close();await bm.close();await second.close();
 });
 
-test('fleet: independent restart, durable disable, old sessions revoked and same profile retained on re-enable',async t=>{
+test('fleet: independent restart, durable disable, old sessions revoked and same profile retained on re-enable', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t),fleet=await f.start();const[a,b]=f.accounts;await running(fleet,'alice');const before=await running(fleet,'bob');
  const al=await login(a),bl=await login(b);const client=await mcp(t,a);
  const saved=await web(a,'/api/write',{cookie:al.cookie,body:{kind:'create',operationId:'d'.repeat(32),notebookId:folderId,title:'Persist me',body:'retained'}});assert.equal(saved.status,200);
@@ -57,14 +57,14 @@ test('fleet: independent restart, durable disable, old sessions revoked and same
  assert.equal((await web(a,'/api/notes',{cookie:al2.cookie})).status,401);
 });
 
-test('fleet: absent account key does not prevent the other account; restoring the same key permits explicit restart',async t=>{
+test('fleet: absent account key does not prevent the other account; restoring the same key permits explicit restart', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t,{missingKeyBob:true}),fleet=await f.start();const[a,b]=f.accounts;await running(fleet,'alice');
  const state=await until(()=>fleet.command({action:'status',accountId:'bob'}),s=>s.state==='failed');assert.equal(state.state,'failed');
  assert.equal((await login(a)).status,200);await assert.rejects(login(b));
  write(b.config.core.databaseKeyFile,b.tokens.db);assert.equal((await fleet.command({action:'restart',accountId:'bob'})).state,'running');
 });
 
-test('fleet: read-only account has no clipping route or write tools; unavailable semantic store stays account-bound',async t=>{
+test('fleet: read-only account has no clipping route or write tools; unavailable semantic store stays account-bound', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t,{readOnlyBob:true,semantic:true}),fleet=await f.start();const[a,b]=f.accounts;await Promise.all([running(fleet,'alice'),running(fleet,'bob')]);
  const bl=await login(b);const c=await mcp(t,b);assert.equal((await c.request('tools/list')).tools.length,19);
  const r=await web(b,'/api/write',{cookie:bl.cookie,body:{kind:'create',operationId:'e'.repeat(32),notebookId:folderId,title:'no',body:'no'}});assert.equal(r.status,403);
@@ -73,7 +73,7 @@ test('fleet: read-only account has no clipping route or write tools; unavailable
  await c.close();
 });
 
-test('fleet: attachment-write setting reaches the account worker and stays out of the core environment',async t=>{
+test('fleet: attachment-write setting reaches the account worker and stays out of the core environment', { skip: process.platform !== 'linux' },async t=>{
  const setting='JOPLIN_MCP_ALLOW_ATTACHMENT_WRITES',previous=process.env[setting];process.env[setting]='false';
  t.after(()=>{if(previous===undefined)delete process.env[setting];else process.env[setting]=previous;});
  const f=await fixture(t),fleet=await f.start(),[a]=f.accounts;await running(fleet,'alice');
@@ -84,7 +84,7 @@ test('fleet: attachment-write setting reaches the account worker and stays out o
  await client.close();
 });
 
-test('fleet: lost worker is isolated; residual core is killed and explicit restart recovers',async t=>{
+test('fleet: lost worker is isolated; residual core is killed and explicit restart recovers', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t),fleet=await f.start();const[a,b]=f.accounts;const as=await running(fleet,'alice'),bs=await running(fleet,'bob');const bl=await login(b);
  process.kill(as.workerPid,'SIGKILL');await until(()=>fleet.command({action:'status',accountId:'alice'}),s=>s.state==='failed');
  await until(async()=>{try{process.kill(as.corePid,0);return true;}catch{return false;}},v=>!v);
@@ -94,7 +94,7 @@ test('fleet: lost worker is isolated; residual core is killed and explicit resta
  assert.equal((await fleet.command({action:'restart',accountId:'alice'})).state,'running');
 });
 
-test('fleet: configuration collisions, aliases and reused credentials fail closed',async t=>{
+test('fleet: configuration collisions, aliases and reused credentials fail closed', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t);const[a,b]=f.accounts;const original=structuredClone(b.config);
  for(const mutate of[c=>c.core.profilePath=a.config.core.profilePath,c=>c.core.profilePath=path.join(a.profile,'nested'),c=>c.web.port=a.config.web.port,c=>c.web.publicOrigin=a.config.web.publicOrigin,c=>c.web.namespace=a.config.web.namespace,c=>c.core.databaseKeyFile=a.config.core.databaseKeyFile,c=>c.id='alice']){
   const c=structuredClone(original);mutate(c);write(b.file,c);assert.throws(()=>loadFleetConfig(f.fleetFile));
@@ -104,20 +104,20 @@ test('fleet: configuration collisions, aliases and reused credentials fail close
  write(b.config.web.webTokenFile,b.tokens.web);write(b.config.core.databaseKeyFile,a.tokens.db);assert.throws(()=>checkSecrets(conf.accounts[1],conf.accounts),/reused_account_secret/);
 });
 
-test('fleet: private config and secret permissions are enforced, including symlinked secrets',async t=>{
+test('fleet: private config and secret permissions are enforced, including symlinked secrets', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t);const[a]=f.accounts;fs.chmodSync(a.file,0o644);assert.throws(()=>loadFleetConfig(f.fleetFile),/private_file_required/);fs.chmodSync(a.file,0o600);
  const c=loadFleetConfig(f.fleetFile);fs.chmodSync(a.config.web.webTokenFile,0o644);assert.throws(()=>checkSecrets(c.accounts[0],c.accounts),/private_file_required/);fs.chmodSync(a.config.web.webTokenFile,0o600);
  const file=a.config.web.webTokenFile;fs.renameSync(file,file+'.original');fs.symlinkSync(file+'.original',file);assert.throws(()=>checkSecrets(c.accounts[0],c.accounts));
 });
 
-test('fleet: duplicate owner is rejected; operator socket is private and rejects unknown actions/accounts',async t=>{
+test('fleet: duplicate owner is rejected; operator socket is private and rejects unknown actions/accounts', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t),fleet=await f.start();await running(fleet,'alice');
  await assert.rejects(f.start());const socketFile=path.join(f.dir,'runtime','control.sock');assert.equal(fs.statSync(socketFile).mode&0o777,0o600);
  const s=await connectPrivateSocket(socketFile);const response=firstLine(s);s.write('{"action":"delete","accountId":"alice"}\n');assert.equal((await response).ok,false);s.destroy();
  await assert.rejects(fleet.command({action:'disable',accountId:'nobody'}),/account_not_available/);assert.equal((await fleet.command({action:'status',accountId:'alice'})).state,'running');
 });
 
-test('fleet: core setup wrapper refuses enable/default profile and forwards only explicit setup commands',async t=>{
+test('fleet: core setup wrapper refuses enable/default profile and forwards only explicit setup commands', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t),[a]=f.accounts;const entry=fileURLToPath(new URL('../account-core.mjs',import.meta.url));
  for(const [args,code] of[[[a.file,'enable'],1],[[a.file],1],[[a.file,'status'],0]]){
   const c=spawn(process.execPath,[entry,...args],{stdio:['ignore','pipe','pipe']});let out='';c.stdout.on('data',d=>out+=d);c.stderr.on('data',d=>out+=d);const [actual]=await once(c,'exit');assert.equal(actual,code);assert.ok(!out.includes(a.tokens.db));
@@ -125,7 +125,7 @@ test('fleet: core setup wrapper refuses enable/default profile and forwards only
  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(a.profile,'invocation.json'))),['e2ee','status']);
 });
 
-test('fleet: disable cancels a pending startup promptly and persists before any interface becomes ready',async t=>{
+test('fleet: disable cancels a pending startup promptly and persists before any interface becomes ready', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t),[a,b]=f.accounts;const p=path.join(a.profile,'fixture.json');const fc=JSON.parse(fs.readFileSync(p));fc.delayReadyMs=10000;write(p,fc);
  const fleet=await f.start();await until(()=>fleet.command({action:'status',accountId:'alice'}),s=>s.workerPid&&s.state==='starting');
  const begin=Date.now();const disabled=await fleet.command({action:'disable',accountId:'alice'});assert.equal(disabled.state,'disabled');assert.ok(Date.now()-begin<2000);
@@ -133,28 +133,28 @@ test('fleet: disable cancels a pending startup promptly and persists before any 
  await running(fleet,'bob');assert.equal((await login(b)).status,200);await assert.rejects(login(a));
 });
 
-test('fleet: a core crash restarts only that account within the configured bounded retry policy',async t=>{
+test('fleet: a core crash restarts only that account within the configured bounded retry policy', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t);const cf=JSON.parse(fs.readFileSync(f.fleetFile));cf.restartLimit=1;write(f.fleetFile,cf);
  const fleet=await f.start();const a=await running(fleet,'alice'),b=await running(fleet,'bob');
  process.kill(a.corePid,'SIGKILL');const next=await until(()=>fleet.command({action:'status',accountId:'alice'}),s=>s.state==='running'&&s.corePid!==a.corePid);
  assert.equal(next.restarts,1);assert.equal((await fleet.command({action:'status',accountId:'bob'})).corePid,b.corePid);
 });
 
-test('fleet: per-account credential rotation invalidates old login and sessions without touching the other account',async t=>{
+test('fleet: per-account credential rotation invalidates old login and sessions without touching the other account', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t),fleet=await f.start();const[a,b]=f.accounts;await running(fleet,'alice');const before=await running(fleet,'bob');
  const al=await login(a),bl=await login(b),newToken='Z'.repeat(64);write(a.config.web.webTokenFile,newToken);
  assert.equal((await fleet.command({action:'restart',accountId:'alice'})).state,'running');assert.equal((await login(a)).status,401);assert.equal((await login(a,newToken)).status,200);
  assert.equal((await web(a,'/api/notes',{cookie:al.cookie})).status,401);assert.equal((await web(b,'/api/notes',{cookie:bl.cookie})).status,200);assert.equal((await fleet.command({action:'status',accountId:'bob'})).corePid,before.corePid);
 });
 
-test('fleet: changed account mapping is not silently loaded on an individual restart',async t=>{
+test('fleet: changed account mapping is not silently loaded on an individual restart', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t),fleet=await f.start();const[a]=f.accounts;await running(fleet,'alice');await running(fleet,'bob');
  const modified=structuredClone(a.config);modified.web.namespace='f'.repeat(32);write(a.file,modified);
  const result=await fleet.command({action:'restart',accountId:'alice'});assert.equal(result.state,'failed');assert.equal(result.reason,'fleet_configuration_changed_restart_required');await assert.rejects(login(a));
  write(a.file,a.config);assert.equal((await fleet.command({action:'restart',accountId:'alice'})).state,'running');
 });
 
-test('fleet: separate executable supervisor and operator client shut down workers on parent disconnect',async t=>{
+test('fleet: separate executable supervisor and operator client shut down workers on parent disconnect', { skip: process.platform !== 'linux' },async t=>{
  const f=await fixture(t);const entry=fileURLToPath(new URL('../fleet.mjs',import.meta.url));const ctl=fileURLToPath(new URL('../fleetctl.mjs',import.meta.url));
  const child=spawn(process.execPath,[entry,f.fleetFile],{stdio:['ignore','pipe','pipe']});let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
  t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){const done=once(child,'exit');child.kill('SIGTERM');await done;}});

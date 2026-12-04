@@ -15,8 +15,9 @@ const call = (id, name, args = {}) => request(id, 'tools/call', { name, argument
 /** Expose explicit backend progress so concurrency checks need no timing guesses. */
 function deferred() {
 	let resolve;
-	const promise = new Promise(done => { resolve = done; });
-	return { promise, resolve };
+	let reject;
+	const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+	return { promise, resolve, reject };
 }
 /** Start the real account adapter and HTTP transport with a controllable backend. */
 async function start(t, customBackend = backend(), options = {}) {
@@ -185,10 +186,13 @@ test('HTTP client disconnection leaves dispatched write work running', { timeout
 	const server = await start(t, b, { allowWrites: true });
 	t.after(() => release.resolve());
 	const req = http.request(`${server.baseUrl}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'MCP-Protocol-Version': version } });
-	req.on('error', () => {});
+	const requestError = deferred();
+	let expectedDisconnect = false;
+	req.once('error', error => { if (!expectedDisconnect) requestError.reject(error); });
 	req.end(JSON.stringify(call(1, 'create_note', { parentId: folderId, title: 'saved after disconnect' })));
-	await entered.promise;
+	await Promise.race([entered.promise, requestError.promise]);
 	const disconnected = new Promise(resolve => req.once('close', resolve));
+	expectedDisconnect = true;
 	req.destroy();
 	await disconnected;
 	assert.equal(signal.aborted, false);

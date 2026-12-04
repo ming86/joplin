@@ -94,8 +94,9 @@ test('HTTP bearer, Host, Origin, CORS and restricted route policy', async t => {
 	assert.equal((await call('/v1/clips', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: 'text' })).status, 415);
 	assert.equal((await call('/v1/clips', { method: 'POST', headers, body: 'x'.repeat(1024*1024+1) })).status, 413);
 });
-test('authenticated request budget is bounded and shutdown closes listeners', async () => {
+test('authenticated request budget is bounded and shutdown closes listeners', async t => {
 	const app = await startClipServer({ service: setup().service, token, requestsPerMinute: 1 });
+	t.after(() => app.close());
 	const headers = { Authorization: `Bearer ${token}` };
 	assert.equal((await fetch(app.baseUrl+'/v1/notebooks', { headers })).status, 200);
 	const res = await fetch(app.baseUrl+'/v1/notebooks', { headers }); assert.equal(res.status, 429); assert.equal(res.headers.get('retry-after'), '60'); await res.text();

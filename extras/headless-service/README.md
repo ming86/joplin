@@ -6,7 +6,7 @@ This implementation has two connected parts: changes in Joplin's native headless
 
 Preserve Joplin's upstream monorepo layout and existing application behavior. The headless service reuses Joplin's native synchronization, E2EE, and data models instead of building parallel implementations. Service features and adapters live in `extras/headless-service`; `extras/cloudflare-mcp-worker` remains a separate project. Keeping native patches in `packages/app-cli` and `packages/lib` small and focused makes it easier to bring future upstream changes into this fork. A native change is appropriate when the existing API cannot correctly meet a requirement, such as the atomic revision guard for MCP note updates.
 
-The external JavaScript adapters require Node 22.12 or newer and use Node built-ins without third-party adapter dependencies. The native core still needs its normal built runtime and dependencies.
+The external JavaScript adapters require Node 22.12 or newer and use Node built-ins without third-party adapter dependencies. `src/note-outline.mjs` and `src/web/render.mjs` resolve `markdown-it` from the monorepo's `packages/renderer` installation, so the adapter package does not declare a separate renderer dependency. The native core still needs its normal built runtime and dependencies.
 
 ## Current behavior
 

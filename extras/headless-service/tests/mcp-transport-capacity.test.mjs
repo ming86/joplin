@@ -18,8 +18,9 @@ const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 /** Expose a deterministic operation boundary. */
 function deferred() {
 	let resolve;
-	const promise = new Promise(done => { resolve = done; });
-	return { promise, resolve };
+	let reject;
+	const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+	return { promise, resolve, reject };
 }
 /** Start a real HTTP session using a deliberately small injectable process budget. */
 async function serverFor(t, payloadCapacity, customBackend = backend()) {
@@ -32,6 +33,9 @@ async function serverFor(t, payloadCapacity, customBackend = backend()) {
 /** Open an authenticated POST, allowing tests to delay its terminating body bytes. */
 function post(server) {
 	const response = deferred();
+	// Some callers deliberately destroy an unfinished request without awaiting its response.
+	// Awaiters still observe this promise's rejection when the request socket fails.
+	void response.promise.catch(() => {});
 	const req = http.request(`${server.baseUrl}/mcp`, { method: 'POST', agent: false, headers: {
 		Authorization: 'Bearer capacity-test', 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25',
 	} }, res => {
@@ -39,7 +43,7 @@ function post(server) {
 		res.on('data', part => parts.push(part));
 		res.on('end', () => response.resolve({ status: res.statusCode, body: Buffer.concat(parts).toString() }));
 	});
-	req.on('error', () => {});
+	req.once('error', response.reject);
 	return { req, response: response.promise };
 }
 

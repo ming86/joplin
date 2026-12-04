@@ -27,6 +27,15 @@ function transport(fetchImpl, options = {}) {
 	}, fetchImpl);
 }
 
+/** Parses captured log lines after checking that none contain the supplied secrets. */
+function loggedRecords(logged, secrets) {
+	return logged.mock.calls.map(call => {
+		const line = call.arguments[0];
+		for (const secret of secrets) assert.equal(line.includes(secret), false);
+		return JSON.parse(line);
+	});
+}
+
 test('HTTP status failures retain safe request metadata, authorization codes, and retry timing', async t => {
 	const logged = t.mock.method(console, 'error', () => {});
 	for (const [status, code, headers, retryAfterMs] of [
@@ -176,12 +185,9 @@ test('unexpected semantic startup failure logs once and its chunk fallback rejec
 	assert.equal(error.code, 'semantic_startup_unavailable');
 	const serviceError = await rejection(runtime.service.semanticSearchNotes({ query: privateText }));
 	assert.equal(serviceError.code, 'semantic_startup_unavailable');
-	assert.equal(logged.mock.callCount(), 1);
-	const record = logged.mock.calls[0].arguments[0];
-	assert.equal(record.includes('private-api-token'), false);
-	assert.equal(record.includes('private-model'), false);
-	assert.equal(record.includes(privateText), false);
-	assert.equal(JSON.parse(record).operation, 'semantic_startup');
+	const records = loggedRecords(logged, ['private-api-token', 'private-model', privateText]);
+	assert.deepEqual(records.map(record => record.event), ['mcp_startup_settings', 'operation_error']);
+	assert.equal(records[1].operation, 'semantic_startup');
 });
 
 test('invalid semantic configuration still fails startup instead of creating an unavailable result', async t => {
@@ -221,14 +227,11 @@ test('invalid semantic key is visible in startup diagnostics while disabled sema
 	const runtime = await openMcpRuntime(configFile, { background: false });
 	t.after(() => runtime.close());
 	assert.deepEqual(runtime.engine.status(), { state: 'unavailable', reason: 'invalid_semantic_key' });
-	assert.equal(logged.mock.callCount(), 1);
-	const record = logged.mock.calls[0].arguments[0];
-	const errors = JSON.parse(record).errors;
-	assert.equal(JSON.parse(record).operation, 'semantic_startup');
+	let records = loggedRecords(logged, ['private-invalid-semantic-key', 'private-api-token', 'private-model']);
+	assert.deepEqual(records.map(record => record.event), ['mcp_startup_settings', 'operation_error']);
+	const errors = records[1].errors;
+	assert.equal(records[1].operation, 'semantic_startup');
 	assert.deepEqual(errors.slice(0, 2).map(error => error.code), ['semantic_startup_unavailable', 'invalid_semantic_key']);
-	assert.equal(record.includes('private-invalid-semantic-key'), false);
-	assert.equal(record.includes('private-api-token'), false);
-	assert.equal(record.includes('private-model'), false);
 
 	const disabledConfigFile = path.join(directory, 'disabled-mcp.json');
 	fs.writeFileSync(disabledConfigFile, JSON.stringify({
@@ -238,7 +241,9 @@ test('invalid semantic key is visible in startup diagnostics while disabled sema
 	const disabled = await openMcpRuntime(disabledConfigFile, { background: false });
 	t.after(() => disabled.close());
 	assert.equal(disabled.engine, undefined);
-	assert.equal(logged.mock.callCount(), 1);
+	records = loggedRecords(logged, ['private-invalid-semantic-key', 'private-api-token', 'private-model']);
+	assert.deepEqual(records.map(record => record.event), ['mcp_startup_settings', 'operation_error', 'mcp_startup_settings']);
+	assert.equal(records.filter(record => record.operation === 'semantic_startup').length, 1);
 });
 
 test('semantic_store_unavailable startup failures are logged even without a native cause', async t => {
@@ -264,9 +269,8 @@ test('semantic_store_unavailable startup failures are logged even without a nati
 	const runtime = await openMcpRuntime(configFile, { background: false });
 	t.after(() => runtime.close());
 	assert.deepEqual(runtime.engine.status(), { state: 'unavailable', reason: 'semantic_store_unavailable' });
-	assert.equal(logged.mock.callCount(), 1);
-	const record = logged.mock.calls[0].arguments[0];
-	assert.deepEqual(JSON.parse(record).errors.slice(0, 2).map(error => error.code), ['semantic_startup_unavailable', 'semantic_store_unavailable']);
-	assert.equal(record.includes('private-api-token'), false);
-	assert.equal(record.includes('private-model'), false);
+	const records = loggedRecords(logged, ['private-api-token', 'private-model']);
+	assert.deepEqual(records.map(record => record.event), ['mcp_startup_settings', 'operation_error']);
+	assert.equal(records[1].operation, 'semantic_startup');
+	assert.deepEqual(records[1].errors.slice(0, 2).map(error => error.code), ['semantic_startup_unavailable', 'semantic_store_unavailable']);
 });
