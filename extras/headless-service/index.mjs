@@ -13,6 +13,9 @@ import { requireValue, ServiceError, pagination } from './src/errors.mjs';
 export { ServiceError } from './src/errors.mjs';
 export { bindEmbeddingProvider, embeddingSpace, embeddingFingerprint, noteFingerprint } from './src/embeddings.mjs';
 
+/** Bounds the implicit notebook scan used when note creation has no default destination. */
+const MAX_NOTEBOOK_PAGES = 10_000;
+
 function canonicalPlannedPath(value) {
 	requireValue(typeof value === 'string' && path.isAbsolute(value));
 	let existing = path.resolve(value);
@@ -132,13 +135,14 @@ export function createAccountRegistry(configurations, factories = {}) {
 					let notebookCount = 0;
 					let page = 1;
 					while (true) {
-						const result = await backend().listNotebooks({ page, limit: 2 }, signal);
+						const result = await backend().listNotebooks({ page, limit: 100 }, signal);
 						for (const notebook of result.items) {
 							notebookCount++;
 							if (notebookCount > 1) throw new ServiceError('notebook_id_required');
 							onlyNotebookId = notebook.id;
 						}
 						if (!result.hasMore) break;
+						requireValue(page < MAX_NOTEBOOK_PAGES, 'invalid_backend_pagination');
 						page++;
 					}
 					if (notebookCount !== 1) throw new ServiceError('notebook_id_required');
@@ -318,48 +322,67 @@ export function createAccountRegistry(configurations, factories = {}) {
 					const current = await backend().getNote(noteId, signal);
 					if (!eligible(current)) throw new ServiceError('note_unavailable');
 					const added = [];
-					for (const title of add) {
-						const trimmed = title.trim();
-						if (!trimmed) continue;
-						let tag = await backend().findTagByTitle(trimmed, signal);
-						if (tag === null) {
-							tag = await backend().createTag(trimmed, signal);
+					let mutated = false;
+					try {
+						for (const title of add) {
+							const trimmed = title.trim();
+							if (!trimmed) continue;
+							let tag = await backend().findTagByTitle(trimmed, signal);
+							if (tag === null) {
+								tag = await backend().createTag(trimmed, signal);
+								mutated = true;
+							}
+							await backend().addTagToNote(tag.id, noteId, signal);
+							mutated = true;
+							added.push(trimmed);
 						}
-						await backend().addTagToNote(tag.id, noteId, signal);
-						added.push(trimmed);
-					}
-					const removed = [];
-					for (const title of remove) {
-						const trimmed = title.trim();
-						if (!trimmed) continue;
-						const tag = await backend().findTagByTitle(trimmed, signal);
-						if (tag) {
-							await backend().removeTagFromNote(tag.id, noteId, signal);
-							removed.push(trimmed);
+						const removed = [];
+						for (const title of remove) {
+							const trimmed = title.trim();
+							if (!trimmed) continue;
+							const tag = await backend().findTagByTitle(trimmed, signal);
+							if (tag) {
+								await backend().removeTagFromNote(tag.id, noteId, signal);
+								mutated = true;
+								removed.push(trimmed);
+							}
 						}
+						const tags = await backend().getNoteTags(noteId, signal);
+						return { note_id: noteId, added, removed, tags: tags.map(tag => tag.title) };
+					} catch (error) {
+						if (!mutated) throw error;
+						throw new ServiceError('write_outcome_unknown', true, undefined, {
+							cause: error,
+							diagnostics: error?.diagnostics,
+						});
 					}
-					const tags = await backend().getNoteTags(noteId, signal);
-					return { note_id: noteId, added, removed, tags: tags.map(tag => tag.title) };
 				},
 				async listTags(signal) {
 					permit('read');
 					return { tags: await backend().listAllTags(signal) };
 				},
-				async search({ query, mode = 'keyword', ...options }, signal) {
+				/** Search this account with keyword or optional semantic modes. */
+				async search(input, signal) {
 					permit('read');
+					inputRecord(input, 'invalid_search_input');
+					const prototype = Object.getPrototypeOf(input);
+					requireValue(prototype === Object.prototype || prototype === null, 'invalid_search_input');
+					requireValue(Object.keys(input).every(key => ['query', 'mode', 'page', 'limit', 'notebookId'].includes(key)), 'invalid_search_input');
+					const { query, mode = 'keyword', ...options } = input;
 					requireValue(['keyword', 'semantic', 'hybrid'].includes(mode), 'invalid_search_mode');
 					requireValue(typeof query === 'string' && query.trim().length > 0, 'invalid_query');
 					pagination(options);
 					if (signal?.aborted) throw new ServiceError('request_cancelled');
 					if (mode !== 'keyword' && semantic()) return semantic().search({ query, mode, ...options }, signal);
 					requireValue(!options.notebookId, 'notebook_filter_requires_semantic_engine');
-					if (mode === 'semantic') return { accountId, requestedMode: mode, executedMode: null, semantic: semanticStatus, items: [], hasMore: false };
+					const semanticState = semantic()?.status() ?? semanticStatus;
+					if (mode === 'semantic') return { accountId, requestedMode: mode, executedMode: null, semantic: semanticState, items: [], hasMore: false };
 					const result = await backend().search(query, options, signal);
 					return {
 						accountId,
 						requestedMode: mode,
 						executedMode: 'keyword',
-						semantic: semanticStatus,
+						semantic: semanticState,
 						items: result.items.filter(eligible).map(note => ({ ...identity(note), provenance: 'keyword' })),
 						hasMore: result.hasMore,
 						total: result.total,

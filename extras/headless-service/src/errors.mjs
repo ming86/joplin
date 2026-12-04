@@ -28,6 +28,7 @@ export function identifier(value) {
 }
 
 export function pagination({ page = 1, limit = 50 } = {}) {
-	requireValue(Number.isSafeInteger(page) && page >= 1 && Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'invalid_pagination');
+	requireValue(Number.isSafeInteger(page) && page >= 1 && Number.isSafeInteger(limit) && limit >= 1 && limit <= 100
+		&& Number.isSafeInteger((page - 1) * limit + limit + 1), 'invalid_pagination');
 	return { page, limit };
 }

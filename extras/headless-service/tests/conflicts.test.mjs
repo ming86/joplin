@@ -110,6 +110,31 @@ test('conflict client retains unavailable states, strips unavailable content, an
 	await assert.rejects(malformedSnapshot.readConflict({ id: conflictId }), { code: 'invalid_backend_response' });
 });
 
+test('conflict response validation keeps fixed action diagnostics and checks the requested conflict ID', async () => {
+	const mismatched = createConflictClient(async () => ({
+		conflict: { id: unavailableId, status: 'missing' },
+		original: { id: null, status: 'unlinked' },
+	}));
+	await assert.rejects(mismatched.readConflict({ id: conflictId }), error => {
+		assert.equal(error.code, 'invalid_backend_response');
+		assert.equal(error.diagnostics.method, 'POST');
+		assert.equal(error.diagnostics.path, 'services/headless');
+		assert.equal(error.diagnostics.operation, 'readConflict');
+		assert.equal(error.diagnostics.stage, 'validation');
+		return true;
+	});
+
+	const rejected = createConflictClient(async () => ({
+		error: { code: 'conflict_not_found', message: 'private backend detail', applied: false },
+	}));
+	await assert.rejects(rejected.readConflict({ id: conflictId }), error => {
+		assert.equal(error.code, 'conflict_not_found');
+		assert.equal(error.diagnostics.operation, 'readConflict');
+		assert.equal(error.diagnostics.stage, 'validation');
+		return true;
+	});
+});
+
 test('conflict service enforces read permission and keeps results account-bound', async () => {
 	const calls = [];
 	const backend = {

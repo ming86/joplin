@@ -1,4 +1,5 @@
 import { ServiceError, pagination, requireValue } from './errors.mjs';
+import { requestDiagnostics, withDiagnostics } from './diagnostics.mjs';
 
 /** Recognize plain JSON records from the fixed headless API. */
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -84,6 +85,18 @@ function actionResult(data) {
 	throw new ServiceError('invalid_backend_response');
 }
 
+/** Preserve native validation errors while attaching the fixed action context. */
+function validatedActionResult(response, action, startedAt) {
+	try { return actionResult(response); }
+	catch (error) {
+		if (!(error instanceof ServiceError)) throw error;
+		throw withDiagnostics(error, requestDiagnostics({
+			method: 'POST', path: 'services/headless', operation: action,
+			elapsedMs: Date.now() - startedAt, stage: 'validation',
+		}));
+	}
+}
+
 /** Fixed-action client for read-only native sync conflict inspection. */
 export function createConflictClient(request) {
 	requireValue(typeof request === 'function');
@@ -98,17 +111,36 @@ export function createConflictClient(request) {
 			let page;
 			try { page = pagination({ page: input.page, limit: input.limit }); }
 			catch { throw new ServiceError('invalid_conflict_input'); }
-			const data = actionResult(await post('listConflicts', page, signal));
-			requireValue(record(data) && Array.isArray(data.items) && typeof data.hasMore === 'boolean', 'invalid_backend_response');
-			return { items: data.items.map(conflictSummary), hasMore: data.hasMore };
+			const startedAt = Date.now();
+			const data = validatedActionResult(await post('listConflicts', page, signal), 'listConflicts', startedAt);
+			try {
+				requireValue(record(data) && Array.isArray(data.items) && typeof data.hasMore === 'boolean', 'invalid_backend_response');
+				return { items: data.items.map(conflictSummary), hasMore: data.hasMore };
+			} catch (error) {
+				if (!(error instanceof ServiceError)) throw error;
+				throw withDiagnostics(error, requestDiagnostics({
+					method: 'POST', path: 'services/headless', operation: 'listConflicts',
+					elapsedMs: Date.now() - startedAt, stage: 'validation',
+				}));
+			}
 		},
 		/** Read both current sides of one device-local sync conflict. */
 		async readConflict(input, signal) {
 			requireValue(record(input) && Object.keys(input).length === 1 && Object.hasOwn(input, 'id'), 'invalid_conflict_input');
 			const id = conflictId(input.id);
-			const data = actionResult(await post('readConflict', { id }, signal));
-			requireValue(record(data) && Object.hasOwn(data, 'conflict') && Object.hasOwn(data, 'original'), 'invalid_backend_response');
-			return { conflict: conflictSide(data.conflict), original: conflictSide(data.original) };
+			const startedAt = Date.now();
+			const data = validatedActionResult(await post('readConflict', { id }, signal), 'readConflict', startedAt);
+			try {
+				requireValue(record(data) && Object.hasOwn(data, 'conflict') && Object.hasOwn(data, 'original')
+					&& record(data.conflict) && data.conflict.id === id, 'invalid_backend_response');
+				return { conflict: conflictSide(data.conflict), original: conflictSide(data.original) };
+			} catch (error) {
+				if (!(error instanceof ServiceError)) throw error;
+				throw withDiagnostics(error, requestDiagnostics({
+					method: 'POST', path: 'services/headless', operation: 'readConflict',
+					elapsedMs: Date.now() - startedAt, stage: 'validation',
+				}));
+			}
 		},
 	});
 }

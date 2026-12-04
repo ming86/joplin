@@ -2,6 +2,9 @@ import { ServiceError, requireValue, identifier } from './errors.mjs';
 import { requestDiagnostics, withDiagnostics } from './diagnostics.mjs';
 import { validateHeaderValue } from 'node:http';
 
+/** Bound attachment listings so a backend that never ends pagination cannot loop forever. */
+const MAX_PAGES = 10000;
+
 /** Metadata exposed for an attachment, including the fields needed for eligibility checks. */
 const attachmentFields = [
 	'id', 'title', 'mime', 'file_extension', 'size', 'created_time', 'updated_time',
@@ -21,13 +24,22 @@ function apiEndpoint(value) {
 /** Keep a native resource filename to one path component before exposing it to MCP. */
 function safeFilename(value) {
 	if (typeof value !== 'string' || !value) return '';
-	return value.split(/[\\/]/).filter(Boolean).at(-1) ?? '';
+	const filename = value.split(/[\\/]/).filter(Boolean).at(-1) ?? '';
+	if (!filename || filename === '.' || filename === '..' || /[\x00-\x1f\x7f]/.test(filename)) return '';
+	return filename;
+}
+
+/** Keep a stored extension to a simple pathless suffix before appending it to a display name. */
+function safeExtension(value) {
+	return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(value) && !value.endsWith('.')
+		? value
+		: '';
 }
 
 /** Return an MCP-friendly filename without exposing a resource's stored path. */
 function displayFilename(resource) {
 	const title = safeFilename(resource.title) || resource.id;
-	const extension = resource.file_extension;
+	const extension = safeExtension(resource.file_extension);
 	if (extension && !title.toLowerCase().endsWith(`.${extension.toLowerCase()}`)) return `${title}.${extension}`;
 	const stored = safeFilename(resource.filename);
 	return title === resource.id && stored ? stored : title;
@@ -66,28 +78,47 @@ function requireFilename(value) {
 	return value;
 }
 
-/** Decode only canonical padded base64, avoiding Buffer's permissive truncation behavior. */
-function decodeBase64(value) {
-	requireValue(typeof value === 'string', 'invalid_attachment_input');
-	const bytes = Buffer.from(value, 'base64');
-	requireValue(bytes.toString('base64') === value, 'invalid_attachment_input');
-	return bytes;
+/** Map one validated base64 ASCII character to its six-bit value without allocating. */
+function base64Value(characterCode) {
+	if (characterCode >= 65 && characterCode <= 90) return characterCode - 65;
+	if (characterCode >= 97 && characterCode <= 122) return characterCode - 97 + 26;
+	if (characterCode >= 48 && characterCode <= 57) return characterCode - 48 + 52;
+	return characterCode === 43 ? 62 : 63;
 }
 
-/** Validate caller-provided attachment changes without accepting arbitrary Data API properties. */
-function attachmentInput(input, creating) {
+/** Validate canonical padded base64 with constant auxiliary memory. */
+function requireCanonicalBase64(value) {
+	requireValue(typeof value === 'string' && value.length % 4 === 0
+		&& /^[A-Za-z0-9+/]*={0,2}$/.test(value), 'invalid_attachment_input');
+	if (value.endsWith('==')) {
+		requireValue((base64Value(value.charCodeAt(value.length - 3)) & 0x0f) === 0, 'invalid_attachment_input');
+	} else if (value.endsWith('=')) {
+		requireValue((base64Value(value.charCodeAt(value.length - 2)) & 0x03) === 0, 'invalid_attachment_input');
+	}
+}
+
+/**
+ * Validate caller-provided attachment changes without accepting arbitrary Data API properties.
+ * @param {object} input Caller-provided attachment fields.
+ * @param {boolean} creating Whether the fields describe a new attachment.
+ * @param {{ignoreUndefined?: boolean}} options Preserve service filtering of own fields whose value is `undefined`.
+ * @returns {object} The validated input object.
+ */
+export function validateAttachmentInput(input, creating, { ignoreUndefined = false } = {}) {
 	requireValue(input && typeof input === 'object' && !Array.isArray(input), 'invalid_attachment_input');
 	const allowed = creating
 		? ['filename', 'contentBase64', 'title', 'mime']
 		: ['title', 'filename', 'mime', 'contentBase64'];
 	requireValue(Object.keys(input).every(key => allowed.includes(key)), 'unsupported_attachment_property');
 	if (creating) requireFilename(input.filename);
-	else if (Object.hasOwn(input, 'filename')) requireFilename(input.filename);
-	if (Object.hasOwn(input, 'contentBase64')) decodeBase64(input.contentBase64);
-	if (creating) requireValue(Object.hasOwn(input, 'contentBase64'), 'invalid_attachment_input');
-	else requireValue(Object.keys(input).length > 0, 'empty_attachment_update');
-	if (Object.hasOwn(input, 'title')) requireValue(typeof input.title === 'string', 'invalid_attachment_input');
-	if (Object.hasOwn(input, 'mime')) {
+	else if (Object.hasOwn(input, 'filename') && (!ignoreUndefined || input.filename !== undefined)) requireFilename(input.filename);
+	if (Object.hasOwn(input, 'contentBase64') && (!ignoreUndefined || input.contentBase64 !== undefined)) requireCanonicalBase64(input.contentBase64);
+	if (creating) requireValue(Object.hasOwn(input, 'contentBase64') && input.contentBase64 !== undefined, 'invalid_attachment_input');
+	else requireValue(ignoreUndefined
+		? Object.values(input).some(value => value !== undefined)
+		: Object.keys(input).length > 0, 'empty_attachment_update');
+	if (Object.hasOwn(input, 'title') && (!ignoreUndefined || input.title !== undefined)) requireValue(typeof input.title === 'string', 'invalid_attachment_input');
+	if (Object.hasOwn(input, 'mime') && (!ignoreUndefined || input.mime !== undefined)) {
 		requireValue(typeof input.mime === 'string', 'invalid_attachment_input');
 		// Joplin returns mime as the Content-Type header for resource downloads.
 		// Enforce Node's actual header-value boundary while leaving media-type policy to Joplin.
@@ -97,10 +128,12 @@ function attachmentInput(input, creating) {
 	return input;
 }
 
-/** Validate the expected paginated collection shape. */
-function pageResult(data) {
+/** Validate the expected paginated collection shape and every requested continuation. */
+function pageResult(data, page) {
 	requireValue(data && typeof data === 'object' && Array.isArray(data.items) && typeof data.has_more === 'boolean', 'invalid_backend_response');
-	return { items: data.items.map(attachmentResult), hasMore: data.has_more };
+	const items = data.items.map(attachmentResult);
+	requireValue(!data.has_more || (items.length > 0 && page < MAX_PAGES), 'invalid_backend_response');
+	return { items, hasMore: data.has_more };
 }
 
 /** Error codes and fixed safe messages returned by native attachment actions. */
@@ -265,9 +298,11 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 					fields: attachmentFields,
 					limit: 100,
 					page,
+					order_by: 'id',
+					order_dir: 'ASC',
 				}, 'GET', undefined, signal);
 				let result;
-				try { result = pageResult(data); }
+				try { result = pageResult(data, page); }
 				catch (error) {
 					throw withDiagnostics(error, requestDiagnostics({
 						method: 'GET', path: 'notes/id/resources', operation: 'listNoteAttachments',
@@ -300,7 +335,7 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 
 		/** Upload bytes as a new Joplin resource; note linking remains a separate note-body update. */
 		async createAttachment(input, signal) {
-			attachmentInput(input, true);
+			validateAttachmentInput(input, true);
 			const filename = requireFilename(input.filename);
 			return writeAction('createAttachment', {
 				filename,
@@ -313,7 +348,7 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 		/** Rename, change MIME, or replace bytes through one native attachment action. */
 		async updateAttachment(resourceId, input, signal) {
 			const id = identifier(resourceId);
-			attachmentInput(input, false);
+			validateAttachmentInput(input, false);
 			return writeAction('updateAttachment', {
 				id,
 				...(input.filename === undefined ? {} : { filename: input.filename }),

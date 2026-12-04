@@ -168,6 +168,34 @@ test('update_attachment refuses encrypted resources before changing their bytes 
 	assert.equal(writes, 0);
 });
 
+test('updateAttachment validates all changes before reading resource metadata', async () => {
+	let reads = 0;
+	let savedInput;
+	const service = createAttachmentService({
+		backend: bindBackend(fakeBackend({
+			async getAttachment() { reads++; return { ...metadata }; },
+			async updateAttachment(_id, input) { savedInput = input; return { ...metadata }; },
+		})),
+		permit() {},
+		accountId,
+	});
+
+	for (const input of [
+		{ file_extension: 'png' },
+		{ filename: '../bad.png' },
+		{ contentBase64: 'AQ==\n' },
+		{ mime: 'image/png\r\nX-Leak: yes' },
+	]) {
+		await assert.rejects(service.updateAttachment(resourceId, input), { code: 'invalid_attachment_input' });
+	}
+	await assert.rejects(service.updateAttachment(resourceId, { title: undefined }), { code: 'attachment_update_required' });
+	assert.equal(reads, 0);
+
+	await service.updateAttachment(resourceId, { title: undefined, mime: 'text/plain' });
+	assert.equal(reads, 1);
+	assert.deepEqual(savedInput, { mime: 'text/plain' }, 'undefined optional own fields remain filtered from the backend update');
+});
+
 
 test('read_attachment passes the response owner through the service to the binary backend', async () => {
 	const capacity = createPayloadCapacity({ limitBytes: 8 });

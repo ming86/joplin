@@ -1,4 +1,5 @@
 import { ServiceError, requireValue, identifier } from './errors.mjs';
+import { validateAttachmentInput } from './attachment-client.mjs';
 
 /** Validate a Joplin resource id before using it in a backend path. */
 const attachmentId = value => {
@@ -93,13 +94,16 @@ export function createAttachmentService({ backend, permit, accountId }) {
 		async updateAttachment(resourceId, input, signal) {
 			permit('write');
 			const id = attachmentId(resourceId);
-			requireValue(input && typeof input === 'object' && !Array.isArray(input), 'invalid_attachment_input');
-			requireValue(Object.keys(input).every(key => ['title', 'filename', 'mime', 'contentBase64'].includes(key)), 'invalid_attachment_input');
-			requireValue(Object.values(input).some(value => value !== undefined), 'attachment_update_required');
-			for (const key of ['title', 'filename', 'mime', 'contentBase64']) {
-				if (input[key] !== undefined) requireValue(typeof input[key] === 'string', 'invalid_attachment_input');
+			try { validateAttachmentInput(input, false, { ignoreUndefined: true }); }
+			catch (error) {
+				if (error instanceof ServiceError && error.code === 'unsupported_attachment_property') {
+					throw new ServiceError('invalid_attachment_input');
+				}
+				if (error instanceof ServiceError && error.code === 'empty_attachment_update') {
+					throw new ServiceError('attachment_update_required');
+				}
+				throw error;
 			}
-			if (input.filename !== undefined) requireValue(input.filename.length > 0, 'invalid_attachment_input');
 			const current = await missingResourceAsUnavailable(() => backend().getAttachment(id, signal));
 			requireValue(current?.id === id, 'invalid_attachment_response');
 			if (!attachmentEligible(current)) throw new ServiceError('attachment_unavailable');

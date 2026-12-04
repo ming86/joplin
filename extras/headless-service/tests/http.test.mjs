@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAccountRegistry } from '../index.mjs';
 import { createJoplinClient } from '../src/joplin.mjs';
+import { createGrepService } from '../src/grep.mjs';
 import { account, server, readJson, note, noteId, folderId } from './fixtures.mjs';
 const code = expected => error => error.code === expected;
 
@@ -173,6 +174,71 @@ test('complete backend collections continue beyond 50 pages until has_more is fa
 	assert.deepEqual(pages, Array.from({ length: 51 }, (_, index) => index + 1));
 });
 
+test('complete Joplin collections use stable ID ordering and reject empty continuing pages', async t => {
+	const requests = [];
+	let emptyContinuingPage = false;
+	const tagId = 'd'.repeat(32);
+	const url = await server(t, (req, res) => {
+		const target = new URL(req.url, 'http://local');
+		requests.push({ path: target.pathname, orderBy: target.searchParams.get('order_by'), orderDir: target.searchParams.get('order_dir') });
+		const item = target.pathname === '/folders'
+			? { id: folderId, title: 'Notebook', parent_id: '', encryption_applied: 0, deleted_time: 0 }
+			: target.pathname === `/tags/${tagId}/notes`
+				? { id: noteId }
+				: { id: tagId, title: 'Tag', encryption_applied: 0 };
+		const continuingEmpty = emptyContinuingPage && target.pathname === '/tags';
+		res.end(JSON.stringify({ items: continuingEmpty ? [] : [item], has_more: continuingEmpty }));
+	});
+	const client = createJoplinClient({ baseUrl: url, token: 'private' });
+	assert.equal((await client.listNotebooks({ page: 1 })).items[0].id, folderId);
+	assert.equal((await client.listAllNotebooks())[0].id, folderId);
+	assert.equal((await client.getNoteTags(noteId))[0].id, tagId);
+	assert.deepEqual(await client.getTagNoteIds(tagId), [noteId]);
+	assert.deepEqual(await client.listAllTags(), [{ id: tagId, title: 'Tag' }]);
+	assert.equal(requests.length, 5);
+	assert.ok(requests.every(request => request.orderBy === 'id' && request.orderDir === 'ASC'));
+
+	emptyContinuingPage = true;
+	await assert.rejects(client.listAllTags(), code('invalid_backend_response'));
+});
+
+test('query validation errors map to input codes and note diagnostics redact IDs', async t => {
+	const url = await server(t, async (req, res) => {
+		const target = new URL(req.url, 'http://local');
+		if (target.pathname === '/services/headless') {
+			await readJson(req);
+			return res.end(JSON.stringify({ error: { code: 'invalid_headless_query_input', message: 'private validation detail', applied: false } }));
+		}
+		res.writeHead(503);
+		res.end('private upstream details');
+	});
+	const client = createJoplinClient({ baseUrl: url, token: 'private' });
+	await assert.rejects(client.search('query'), code('invalid_pagination'));
+	await assert.rejects(client.listScopedNoteBodies({ notebook_ids: [], note_ids: [] }), code('invalid_grep_input'));
+	let failure;
+	try { await client.getNote(noteId); } catch (error) { failure = error; }
+	assert.equal(failure?.code, 'backend_request_failed');
+	assert.equal(failure?.diagnostics.path, 'notes/id');
+	assert.equal(failure?.diagnostics.path.includes(noteId), false);
+});
+
+test('scoped grep rejects a cursor that stops advancing', async () => {
+	let bodyPages = 0;
+	const service = createGrepService({
+		backend: () => ({
+			async listAllNotebooks() { return [{ id: folderId, title: 'Notebook', parent_id: null }]; },
+			async listScopedNoteBodies({ after_id }) {
+				bodyPages++;
+				return { items: [], hasMore: true, next_cursor: after_id ?? noteId };
+			},
+		}),
+		permit() {},
+		accountId: 'alice',
+	});
+	await assert.rejects(service.grepNotes({ pattern: 'hit', notebook_ids: [folderId] }), code('invalid_backend_response'));
+	assert.equal(bodyPages, 2);
+});
+
 test('tag note IDs read only IDs across every page and honor cancellation', async t => {
 	const tagId = 'd'.repeat(32);
 	const noteIds = [noteId, 'e'.repeat(32)];
@@ -289,6 +355,7 @@ test('path traversal, injected input properties and invalid pagination are rejec
 	await assert.rejects(client.getNote('../resources'), code('invalid_note_or_notebook_id'));
 	await assert.rejects(client.createNote({ title: 'x', body: 'x', parentId: folderId, body_html: '<img src=file:///private>' }), code('unsupported_note_property'));
 	await assert.rejects(client.search('test', { page: 0 }), code('invalid_pagination'));
+	await assert.rejects(client.search('test', { page: Number.MAX_SAFE_INTEGER, limit: 100 }), code('invalid_pagination'));
 	await assert.rejects(client.changes('token=other'), code('invalid_cursor'));
 	assert.equal(count, 0);
 });

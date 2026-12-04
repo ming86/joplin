@@ -6,6 +6,7 @@ const loggedErrors = new WeakSet();
 const diagnosticCodes = new Set([
 	'backend_unavailable', 'backend_request_failed', 'backend_authorization_failed', 'invalid_backend_response',
 	'write_outcome_unknown', 'operation_failed', 'internal_error', 'note_file_download_failed',
+	'invalid_attachment_response', 'attachment_file_unavailable',
 	'resource_capacity_exceeded', 'regex_timeout', 'regex_worker_failed',
 	'semantic_startup_unavailable',
 	'semantic_store_unavailable', 'semantic_store_error', 'invalid_embedding_response',

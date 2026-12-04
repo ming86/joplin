@@ -111,6 +111,7 @@ async function* candidateBodies(client, selectedNoteIds, selectedNotebookIds, al
 		diagnostics.enumerationMs += performance.now() - pageStarted;
 		diagnostics.bodyPages++;
 		diagnostics.candidateNotes += result.items.length;
+		if (result.hasMore) requireValue(after_id === undefined || result.next_cursor > after_id, 'invalid_backend_response');
 		yield* result.items;
 		if (!result.hasMore) return;
 		page++;

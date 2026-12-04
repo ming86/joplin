@@ -3,7 +3,8 @@ import { bodyLines } from './body-lines.mjs';
 import { ServiceError } from './errors.mjs';
 
 const rendererRequire = createRequire(new URL('../../../packages/renderer/package.json', import.meta.url));
-let MarkdownIt;
+/** Cached parser instance shared by all outline reads in this module. */
+let markdownParser;
 
 /** @typedef {object} RawHeading
  * @property {number} level Markdown heading level from its `heading_open` token.
@@ -22,17 +23,18 @@ let MarkdownIt;
  * @property {number} end_line Inclusive whole-source line number, starting at one.
  */
 
-/** Load the renderer workspace's pinned Markdown parser on first use.
- * @returns {typeof import('markdown-it')}
+/** Load and cache the renderer workspace's pinned Markdown parser on first use.
+ * @returns {import('markdown-it')}
  */
 function markdownIt() {
-	if (MarkdownIt) return MarkdownIt;
+	if (markdownParser) return markdownParser;
 	try {
-		MarkdownIt = rendererRequire('markdown-it');
+		const MarkdownIt = rendererRequire('markdown-it');
+		markdownParser = new MarkdownIt();
 	} catch (cause) {
 		throw new ServiceError('markdown_dependency_unavailable', false, 'markdown_dependency_unavailable', { cause });
 	}
-	return MarkdownIt;
+	return markdownParser;
 }
 
 /** Collapse heading whitespace so outline values can be copied into selectors.
@@ -51,13 +53,12 @@ export function normalizeHeading(heading) {
  * @returns {RawHeading[]} Heading tokens in source order.
  */
 function parseHeadings(body, lines) {
-	const MarkdownParser = markdownIt();
-	const tokens = new MarkdownParser().parse(body, {});
+	const tokens = markdownIt().parse(body, {});
 	const headings = [];
 
 	for (let index = 0; index < tokens.length; index++) {
 		const token = tokens[index];
-		if (token.type !== 'heading_open' || !token.map) continue;
+		if (token.type !== 'heading_open' || !token.map || token.level !== 0) continue;
 
 		const inline = tokens[index + 1];
 		headings.push({
@@ -177,10 +178,6 @@ export function resolveNoteSection(sections, address) {
 	const normalizedAddress = normalizeHeading(address);
 	const byPath = sections.find(section => section.path === normalizedAddress);
 	if (byPath) return byPath;
-
-	if (/^[0-9]+(?:\.[0-9]+)*$/.test(normalizedAddress)) {
-		throw new ServiceError('note_section_not_found');
-	}
 
 	const matchingSections = sections.filter(section => section.path !== '0' && section.heading.toLowerCase() === normalizedAddress.toLowerCase());
 	if (matchingSections.length === 1) return matchingSections[0];

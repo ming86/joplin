@@ -1,4 +1,5 @@
 import { ServiceError, pagination, requireValue } from './errors.mjs';
+import { requestDiagnostics, withDiagnostics } from './diagnostics.mjs';
 
 /** Recognize plain JSON records from the fixed headless API. */
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -42,6 +43,18 @@ function actionResult(data) {
 	throw new ServiceError('invalid_backend_response');
 }
 
+/** Preserve native validation errors while attaching the fixed action context. */
+function validatedActionResult(response, action, startedAt) {
+	try { return actionResult(response); }
+	catch (error) {
+		if (!(error instanceof ServiceError)) throw error;
+		throw withDiagnostics(error, requestDiagnostics({
+			method: 'POST', path: 'services/headless', operation: action,
+			elapsedMs: Date.now() - startedAt, stage: 'validation',
+		}));
+	}
+}
+
 /** Fixed-action client for read-only current-body attachment-reference inspection. */
 export function createAttachmentReferenceClient(request) {
 	requireValue(typeof request === 'function');
@@ -57,14 +70,23 @@ export function createAttachmentReferenceClient(request) {
 			let page;
 			try { page = pagination({ page: input.page, limit: input.limit ?? 20 }); }
 			catch { throw new ServiceError('invalid_attachment_reference_input'); }
-			const data = actionResult(await post('listAttachmentNotes', { id: input.id, ...page }, signal));
-			requireValue(record(data) && data.attachment_id === input.id
-				&& Array.isArray(data.items) && typeof data.hasMore === 'boolean', 'invalid_backend_response');
-			return {
-				attachment_id: input.id,
-				items: data.items.map(referenceSummary),
-				hasMore: data.hasMore,
-			};
+			const startedAt = Date.now();
+			const data = validatedActionResult(await post('listAttachmentNotes', { id: input.id, ...page }, signal), 'listAttachmentNotes', startedAt);
+			try {
+				requireValue(record(data) && data.attachment_id === input.id
+					&& Array.isArray(data.items) && typeof data.hasMore === 'boolean', 'invalid_backend_response');
+				return {
+					attachment_id: input.id,
+					items: data.items.map(referenceSummary),
+					hasMore: data.hasMore,
+				};
+			} catch (error) {
+				if (!(error instanceof ServiceError)) throw error;
+				throw withDiagnostics(error, requestDiagnostics({
+					method: 'POST', path: 'services/headless', operation: 'listAttachmentNotes',
+					elapsedMs: Date.now() - startedAt, stage: 'validation',
+				}));
+			}
 		},
 	});
 }

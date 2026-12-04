@@ -53,6 +53,30 @@ test('notebook creation preserves supplied title whitespace and rejects blank ti
 	await assert.rejects(service.createNotebook({ title: ' \t\n ' }), code('invalid_notebook_input'));
 });
 
+test('implicit note creation pages notebooks at 100 items and stops at its page cap', async () => {
+	const fake = backend();
+	const pageCalls = [];
+	fake.listNotebooks = async ({ page, limit }) => {
+		pageCalls.push({ page, limit });
+		return page === 1
+			? { items: [], hasMore: true }
+			: { items: [{ id: folderId, title: 'Only notebook' }], hasMore: false };
+	};
+	const service = createAccountRegistry([account()], { makeBackend: () => fake }).forPrincipal('alice', 'alice');
+	assert.equal((await service.createNote({ title: 'Implicit destination' })).parent_id, folderId);
+	assert.deepEqual(pageCalls, [{ page: 1, limit: 100 }, { page: 2, limit: 100 }]);
+
+	const cappedBackend = backend();
+	let cappedPages = 0;
+	cappedBackend.listNotebooks = async () => {
+		cappedPages++;
+		return { items: [], hasMore: true };
+	};
+	const cappedService = createAccountRegistry([account()], { makeBackend: () => cappedBackend }).forPrincipal('alice', 'alice');
+	await assert.rejects(cappedService.createNote({ title: 'No destination' }), code('invalid_backend_pagination'));
+	assert.equal(cappedPages, 10_000);
+});
+
 test('startup configuration is copied, not shared mutable account state', async () => {
 	const config = account();
 	const registry = createAccountRegistry([config], { makeBackend: c => backend(c.id) });
@@ -97,6 +121,97 @@ test('semantic unavailability is explicit; hybrid falls back with truthful prove
 	const hybrid = await service.search({ query: 'test', mode: 'hybrid' });
 	assert.equal(hybrid.requestedMode, 'hybrid'); assert.equal(hybrid.executedMode, 'keyword'); assert.equal(hybrid.items[0].provenance, 'keyword');
 	await assert.rejects(service.search({ query: 'test', mode: 'made-up' }), code('invalid_search_mode'));
+});
+
+test('account search allowlists plain inputs and reports the current semantic status', async () => {
+	const fake = backend();
+	let keywordSearchCalls = 0;
+	fake.search = async () => {
+		keywordSearchCalls++;
+		return { items: [note], hasMore: false, total: 1 };
+	};
+	let semanticState = { state: 'degraded', reason: 'embedding_provider_unavailable' };
+	const semanticSearchInputs = [];
+	const service = createAccountRegistry([account()], {
+		makeBackend: () => fake,
+		makeSemanticBackend: () => ({
+			accountId: 'alice',
+			status: () => ({ ...semanticState }),
+			async search(input) { semanticSearchInputs.push(input); return { requestedMode: input.mode }; },
+		}),
+	}).forPrincipal('alice', 'alice');
+
+	const first = await service.search({ query: 'test', page: 1, limit: 5 });
+	assert.deepEqual(first.semantic, semanticState);
+	semanticState = { state: 'ready', indexedNotes: 8 };
+	const second = await service.search({ query: 'test', mode: 'keyword' });
+	assert.deepEqual(second.semantic, semanticState);
+	assert.equal(keywordSearchCalls, 2);
+
+	assert.deepEqual(await service.search({
+		query: 'test', mode: 'semantic', page: 1, limit: 7, notebookId: folderId,
+	}), { requestedMode: 'semantic' });
+	assert.deepEqual(semanticSearchInputs, [{
+		query: 'test', mode: 'semantic', page: 1, limit: 7, notebookId: folderId,
+	}]);
+
+	class SearchInput { constructor() { this.query = 'test'; } }
+	await assert.rejects(service.search(new SearchInput()), code('invalid_search_input'));
+	await assert.rejects(service.search({ query: 'test', baseUrl: 'https://other.invalid' }), code('invalid_search_input'));
+	assert.equal(keywordSearchCalls, 2);
+});
+
+test('tag management reports partial mutations as an unknown write outcome', async () => {
+	const tagId = 'd'.repeat(32);
+	const failure = new Error('later backend call failed');
+	failure.diagnostics = { operation: 'tag update' };
+	const scenarios = [
+		{
+			input: { note_id: noteId, add: ['New'] },
+			configure(fake) {
+				fake.findTagByTitle = async () => null;
+				fake.createTag = async title => ({ id: tagId, title });
+				fake.addTagToNote = async () => { throw failure; };
+			},
+		},
+		{
+			input: { note_id: noteId, add: ['Existing'], remove: ['Later'] },
+			configure(fake) {
+				fake.findTagByTitle = async title => {
+					if (title === 'Existing') return { id: tagId, title };
+					throw failure;
+				};
+				fake.addTagToNote = async () => {};
+			},
+		},
+		{
+			input: { note_id: noteId, remove: ['Existing'] },
+			configure(fake) {
+				fake.findTagByTitle = async title => ({ id: tagId, title });
+				fake.removeTagFromNote = async () => {};
+				fake.getNoteTags = async () => { throw failure; };
+			},
+		},
+	];
+
+	for (const scenario of scenarios) {
+		const fake = backend();
+		scenario.configure(fake);
+		const service = createAccountRegistry([account()], { makeBackend: () => fake }).forPrincipal('alice', 'alice');
+		await assert.rejects(service.manageTags(scenario.input), error => {
+			assert.equal(error.code, 'write_outcome_unknown');
+			assert.equal(error.outcomeUnknown, true);
+			assert.equal(error.cause, failure);
+			assert.deepEqual(error.diagnostics, failure.diagnostics);
+			return true;
+		});
+	}
+
+	const beforeWriteFailure = new Error('tag lookup failed before a write');
+	const fake = backend();
+	fake.findTagByTitle = async () => { throw beforeWriteFailure; };
+	const service = createAccountRegistry([account()], { makeBackend: () => fake }).forPrincipal('alice', 'alice');
+	await assert.rejects(service.manageTags({ note_id: noteId, add: ['New'] }), error => error === beforeWriteFailure);
 });
 
 test('fake embedding transport receives only its bound account and purpose', async () => {

@@ -85,7 +85,11 @@ test('attachment listing follows Data API pages and binary reads still fetch the
 	const fixture = createFixture();
 	const listed = await fixture.client.listNoteAttachments(noteId);
 	assert.deepEqual(listed.map(item => item.id), [firstResourceId, secondResourceId]);
-	assert.equal(fixture.calls.filter(call => call.route === `notes/${noteId}/resources`).length, 2);
+	const pageCalls = fixture.calls.filter(call => call.route === `notes/${noteId}/resources`);
+	assert.equal(pageCalls.length, 2);
+	assert.deepEqual(pageCalls.map(call => [call.params.page, call.params.order_by, call.params.order_dir]), [
+		[1, 'id', 'ASC'], [2, 'id', 'ASC'],
+	]);
 	assert.equal(listed[0].encryption_applied, 0);
 	assert.equal(listed[0].is_locked, 0);
 
@@ -108,6 +112,31 @@ test('attachment listing follows Data API pages and binary reads still fetch the
 	assert.equal(read.contentBase64, fixture.files.get(firstResourceId).toString('base64'));
 	assert.equal(read.size, fixture.files.get(firstResourceId).length);
 	assert.equal(fixture.calls.some(call => call.route === `resources/${firstResourceId}/file`), false);
+});
+
+test('attachment pagination rejects empty continuations and stops at its page bound', async () => {
+	const emptyClient = createAttachmentClient({
+		request: async () => ({ items: [], has_more: true }),
+		baseUrl: 'http://127.0.0.1/', token,
+	});
+	await assert.rejects(emptyClient.listNoteAttachments(noteId), error => {
+		assert.equal(error.code, 'invalid_backend_response');
+		assert.equal(error.diagnostics.stage, 'validation');
+		return true;
+	});
+
+	let calls = 0;
+	const endlessClient = createAttachmentClient({
+		request: async (_route, params) => {
+			calls++;
+			assert.equal(params.order_by, 'id');
+			assert.equal(params.order_dir, 'ASC');
+			return { items: [resource(firstResourceId)], has_more: true };
+		},
+		baseUrl: 'http://127.0.0.1/', token,
+	});
+	await assert.rejects(endlessClient.listNoteAttachments(noteId), { code: 'invalid_backend_response' });
+	assert.equal(calls, 10000);
 });
 
 test('create and update use fixed native actions with their complete metadata responses', async t => {
@@ -158,8 +187,24 @@ test('local validation rejects unsafe input before sending a native action', asy
 	const fixture = createFixture();
 	await assert.rejects(fixture.client.createAttachment({ filename: '../bad.bin', contentBase64: 'AQ==' }), { code: 'invalid_attachment_input' });
 	await assert.rejects(fixture.client.createAttachment({ filename: 'bad.bin', contentBase64: 'ab!=' }), { code: 'invalid_attachment_input' });
+	await assert.rejects(fixture.client.createAttachment({ filename: 'bad.bin', contentBase64: 'AB==' }), { code: 'invalid_attachment_input' });
+	await assert.rejects(fixture.client.createAttachment({ filename: 'bad.bin', contentBase64: 'AQJ=' }), { code: 'invalid_attachment_input' });
+	await assert.rejects(fixture.client.createAttachment({ filename: 'bad.bin', contentBase64: 'AQ==\n' }), { code: 'invalid_attachment_input' });
 	await assert.rejects(fixture.client.updateAttachment(firstResourceId, { file_extension: 'bin' }), { code: 'unsupported_attachment_property' });
 	assert.equal(fixture.calls.some(call => call.route === 'services/headless'), false);
+});
+
+test('metadata filenames fall back safely when titles or stored extensions are unsafe', async () => {
+	const fixture = createFixture();
+	fixture.resources.set(firstResourceId, resource(firstResourceId, {
+		title: 'private\u0000title', filename: '../stored.txt', file_extension: '',
+	}));
+	assert.equal((await fixture.client.getAttachment(firstResourceId)).filename, 'stored.txt');
+
+	fixture.resources.set(secondResourceId, resource(secondResourceId, {
+		title: 'report', file_extension: '../txt',
+	}));
+	assert.equal((await fixture.client.getAttachment(secondResourceId)).filename, 'report');
 });
 
 test('known prewrite errors are mapped safely while unknown write results stay uncertain without retry', async t => {

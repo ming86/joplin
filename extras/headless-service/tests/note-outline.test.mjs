@@ -79,6 +79,14 @@ test('noteOutline uses Markdown tokens for fenced and setext heading syntax', ()
 	assert.equal(outline[0].end_offset, body.length);
 });
 
+test('noteOutline excludes headings nested in blockquotes and lists', () => {
+	const outline = noteOutline('# Root\n\n> ## Quoted heading\n\n- ## List heading\n\n## Child');
+	assert.deepEqual(outline.map(({ heading, level }) => ({ heading, level })), [
+		{ heading: 'Root', level: 1 },
+		{ heading: 'Child', level: 2 },
+	]);
+});
+
 test('resolveNoteSection normalizes whitespace and resolves exact case-insensitive headings', () => {
 	const sections = noteOutline('Intro\n# Main   Heading\n## Child');
 	assert.equal(normalizeHeading('  a\t b\n'), 'a b');
@@ -91,6 +99,11 @@ test('resolveNoteSection gives positional paths precedence over matching heading
 	const pathMatch = { path: '1', heading: 'First', level: 1 };
 	const headingMatch = { path: '2', heading: '1', level: 1 };
 	assert.equal(resolveNoteSection([pathMatch, headingMatch], '1'), pathMatch);
+});
+
+test('resolveNoteSection falls back from an unmatched numeric path to heading text', () => {
+	const sections = noteOutline('# Root\n## 3');
+	assert.equal(resolveNoteSection(sections, '3').heading, '3');
 });
 
 test('resolveNoteSection reports duplicate and unknown headings with safe service errors', () => {

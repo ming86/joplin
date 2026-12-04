@@ -81,6 +81,10 @@ test('attachment-reference client maps only the known unapplied native error and
 		assert.equal(error.code, 'invalid_attachment_reference_input');
 		assert.equal(error.outcomeUnknown, false);
 		assert.equal(error.message, 'The attachment reference request is invalid.');
+		assert.equal(error.diagnostics.method, 'POST');
+		assert.equal(error.diagnostics.path, 'services/headless');
+		assert.equal(error.diagnostics.operation, 'listAttachmentNotes');
+		assert.equal(error.diagnostics.stage, 'validation');
 		return true;
 	});
 	for (const response of [
@@ -89,7 +93,14 @@ test('attachment-reference client maps only the known unapplied native error and
 		{ attachment_id: attachmentId, items: [{ ...reference(firstNoteId), is_conflict: true }], hasMore: false },
 	]) {
 		const client = createAttachmentReferenceClient(async () => response);
-		await assert.rejects(client.listAttachmentNotes({ id: attachmentId }), { code: 'invalid_backend_response' });
+		await assert.rejects(client.listAttachmentNotes({ id: attachmentId }), error => {
+			assert.equal(error.code, 'invalid_backend_response');
+			assert.equal(error.diagnostics.method, 'POST');
+			assert.equal(error.diagnostics.path, 'services/headless');
+			assert.equal(error.diagnostics.operation, 'listAttachmentNotes');
+			assert.equal(error.diagnostics.stage, 'validation');
+			return true;
+		});
 	}
 });
 

@@ -9,6 +9,8 @@ import { createAttachmentReferenceClient } from './attachment-reference-client.m
 
 /** Fields used by note reads and metadata scans. */
 const noteFields = 'id,parent_id,title,body,created_time,updated_time,is_todo,todo_due,todo_completed,source,source_application,source_url,markup_language,encryption_applied,deleted_time,is_locked';
+/** Maximum number of API pages read for one complete collection. */
+const MAX_PAGES = 10000;
 /** Status counters exposed by the fixed headless status contract. */
 const statusCounterFields = [
 	'itemConflict', 'noteConflict', 'resourceConflict',
@@ -169,7 +171,7 @@ export function createJoplinClient(config) {
 		let stage = 'fetch';
 		let status;
 		/** Captures adapter-owned context without query parameters, credentials, or request bodies. */
-		const diagnostics = () => requestDiagnostics({ method, path: route, operation: route === 'services/headless' ? body?.action : undefined, elapsedMs: performance.now() - started, status, stage, timeoutMs });
+		const diagnostics = () => requestDiagnostics({ method, path: route.replace(/\b[a-f0-9]{32}\b/g, 'id'), operation: route === 'services/headless' ? body?.action : undefined, elapsedMs: performance.now() - started, status, stage, timeoutMs });
 		const url = new URL(route, baseUrl);
 		for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
 		url.searchParams.set('token', token);
@@ -231,6 +233,7 @@ export function createJoplinClient(config) {
 			const result = await request(route, { ...params, limit: 100, page }, 'GET', undefined, signal, { validateResult: data => pageResult(data, map) });
 			items.push(...result.items);
 			if (!result.hasMore) return items;
+			requireValue(result.items.length > 0 && page < MAX_PAGES, 'invalid_backend_response');
 		}
 	}
 
@@ -330,12 +333,12 @@ export function createJoplinClient(config) {
 		},
 		/** Lists one page of available notebooks, omitting encrypted and deleted folders. */
 		async listNotebooks(options, signal) {
-			const result = await request('folders', { ...pagination(options), fields: 'id,title,parent_id,encryption_applied,deleted_time' }, 'GET', undefined, signal, { validateResult: data => pageResult(data, notebookResult) });
+			const result = await request('folders', { ...pagination(options), order_by: 'id', order_dir: 'ASC', fields: 'id,title,parent_id,encryption_applied,deleted_time' }, 'GET', undefined, signal, { validateResult: data => pageResult(data, notebookResult) });
 			return { ...result, items: result.items.filter(visibleNotebook).map(({ id, title, parent_id }) => ({ id, title, parent_id })) };
 		},
 		/** Lists all visible notebooks without exposing encryption or deletion metadata. */
 		async listAllNotebooks(signal) {
-			const notebooks = await fetchAllPages('folders', { fields: 'id,title,parent_id,encryption_applied,deleted_time' }, notebookResult, signal);
+			const notebooks = await fetchAllPages('folders', { order_by: 'id', order_dir: 'ASC', fields: 'id,title,parent_id,encryption_applied,deleted_time' }, notebookResult, signal);
 			return notebooks.filter(visibleNotebook).map(({ id, title, parent_id }) => ({ id, title, parent_id: parent_id || null }));
 		},
 		async listNotes(options = {}, signal) {
@@ -383,7 +386,7 @@ export function createJoplinClient(config) {
 		},
 		/** Lists every decrypted tag attached to a note. */
 		async getNoteTags(noteId, signal) {
-			const tags = await fetchAllPages(`notes/${identifier(noteId)}/tags`, { fields: 'id,title,encryption_applied' }, tagResult, signal);
+			const tags = await fetchAllPages(`notes/${identifier(noteId)}/tags`, { order_by: 'id', order_dir: 'ASC', fields: 'id,title,encryption_applied' }, tagResult, signal);
 			return tags.filter(tag => tag.encryption_applied === 0).map(({ id, title }) => ({ id, title }));
 		},
 		/** Lists every note ID attached to a tag without fetching note bodies.
@@ -392,14 +395,14 @@ export function createJoplinClient(config) {
 		 * @returns {Promise<string[]>} Note IDs in API page order.
 		 */
 		async getTagNoteIds(tagId, signal) {
-			return fetchAllPages(`tags/${identifier(tagId)}/notes`, { fields: 'id' }, data => {
+			return fetchAllPages(`tags/${identifier(tagId)}/notes`, { order_by: 'id', order_dir: 'ASC', fields: 'id' }, data => {
 				requireValue(data && typeof data === 'object' && typeof data.id === 'string' && /^[a-f0-9]{32}$/.test(data.id), 'invalid_backend_response');
 				return data.id;
 			}, signal);
 		},
 		/** Lists every decrypted tag. */
 		async listAllTags(signal) {
-			const tags = await fetchAllPages('tags', { fields: 'id,title,encryption_applied' }, tagResult, signal);
+			const tags = await fetchAllPages('tags', { order_by: 'id', order_dir: 'ASC', fields: 'id,title,encryption_applied' }, tagResult, signal);
 			return tags.filter(tag => tag.encryption_applied === 0).map(({ id, title }) => ({ id, title }));
 		},
 		/** Creates a tag and returns only its stable identity and title. */
@@ -436,6 +439,7 @@ export function createJoplinClient(config) {
 			return request('services/headless', {}, 'POST', { query, ...pagination(options), action: 'searchNotes' }, signal, {
 				writeOperation: false,
 				validateResult(data) {
+					if (data?.error?.applied === false && data.error.code === 'invalid_headless_query_input') throw new ServiceError('invalid_pagination');
 					requireValue(data && Array.isArray(data.items) && typeof data.hasMore === 'boolean'
 						&& Number.isSafeInteger(data.total) && data.total >= 0, 'invalid_backend_response');
 					return { items: data.items.map(noteResult), total: data.total, hasMore: data.hasMore };
@@ -453,6 +457,7 @@ export function createJoplinClient(config) {
 			return request('services/headless', {}, 'POST', { ...values, action: 'listScopedNoteBodies' }, signal, {
 				writeOperation: false,
 				validateResult(data) {
+					if (data?.error?.applied === false && data.error.code === 'invalid_headless_query_input') throw new ServiceError('invalid_grep_input');
 					requireValue(data && Array.isArray(data.items) && typeof data.hasMore === 'boolean'
 						&& (data.hasMore ? typeof data.next_cursor === 'string' && /^[a-f0-9]{32}$/.test(data.next_cursor) : data.next_cursor === null), 'invalid_backend_response');
 					return { items: data.items.map(noteResult), hasMore: data.hasMore, next_cursor: data.next_cursor };

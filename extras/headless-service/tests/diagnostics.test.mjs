@@ -39,7 +39,8 @@ test('native localhost connection failure retains its cause and emits useful dia
 	const record = JSON.parse(output.mock.calls[0].arguments[0]);
 	assert.equal(record.tool, 'get_note');
 	assert.equal(record.method, 'GET');
-	assert.equal(record.path, `notes/${noteId}`);
+	assert.equal(record.path, 'notes/id');
+	assert.equal(JSON.stringify(record).includes(noteId), false);
 	assert.equal(record.stage, 'fetch');
 	assert.equal(record.timeoutMs, 10000);
 	assert.equal(typeof record.elapsedMs, 'number');
@@ -127,7 +128,7 @@ test('malformed successful writes retain validation causes and request context w
 test('malformed read results keep their public code and include the completed request context', async t => {
 	t.mock.method(globalThis, 'fetch', async () => Response.json({ body: secret }));
 	for (const [invoke, method, path] of [
-		[api => api.getNote(noteId), 'GET', `notes/${noteId}`],
+		[api => api.getNote(noteId), 'GET', 'notes/id'],
 		[api => api.listNotes(), 'GET', 'notes'],
 		[api => api.status(), 'POST', 'services/headless'],
 	]) {
@@ -199,4 +200,14 @@ test('capacity diagnostics retain byte counts without retaining private payload 
 	assert.equal(record.limitBytes, 16);
 	assert.equal(record.activeCount, 2);
 	assert.equal(line.includes(secret), false);
+});
+
+test('attachment response failures are included in operation diagnostics', t => {
+	const output = t.mock.method(console, 'error', () => {});
+	for (const code of ['invalid_attachment_response', 'attachment_file_unavailable']) {
+		assert.equal(logOperationError(new ServiceError(code)), true);
+	}
+	assert.deepEqual(output.mock.calls.map(call => JSON.parse(call.arguments[0]).errors[0].code), [
+		'invalid_attachment_response', 'attachment_file_unavailable',
+	]);
 });

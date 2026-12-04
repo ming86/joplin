@@ -675,22 +675,22 @@ export interface JoplinBackend {
     /** List a page of trashed notes and notebooks (default page size 20, maximum 100). */
     listTrash(options?: PageOptions, signal?: AbortSignal): Promise<Page<TrashItem>>;
     /** Return every safe notebook reported by the backend. */
-    listAllNotebooks?(signal?: AbortSignal): Promise<Notebook[]>;
+    listAllNotebooks(signal?: AbortSignal): Promise<Notebook[]>;
     /** Return active note counts grouped by native parent notebook ID. */
     notebookNoteCounts(signal?: AbortSignal): Promise<Record<string, number>>;
     listNotes(options?: PageOptions & { notebookId?: string }, signal?: AbortSignal): Promise<Page<Note>>;
-    listNoteSummaries?(options?: PageOptions & { notebookId?: string }, signal?: AbortSignal): Promise<Page<Note>>;
-    getNotebook?(id: string, signal?: AbortSignal): Promise<{ id: string; title: string }>;
-    getClipRecord?(id: string, signal?: AbortSignal): Promise<WebCreationRecord>;
-    createWebPlaceholder?(input: WebPlaceholder, signal?: AbortSignal): Promise<{ id: string }>;
+    listNoteSummaries(options?: PageOptions & { notebookId?: string }, signal?: AbortSignal): Promise<Page<Note>>;
+    getNotebook(id: string, signal?: AbortSignal): Promise<Notebook>;
+    getClipRecord(id: string, signal?: AbortSignal): Promise<WebCreationRecord>;
+    createWebPlaceholder(input: WebPlaceholder, signal?: AbortSignal): Promise<{ id: string }>;
     listIndexNotes?(options?: PageOptions, signal?: AbortSignal): Promise<Page<Note>>;
     /** Read public note fields, or body-free availability metadata for grep union validation. */
     getNote(id: string, signal?: AbortSignal, options?: {
         /** Omit the body and include private is_conflict for internal selection checks. */
         selectionMetadata?: boolean;
     }): Promise<Note & { is_conflict?: number }>;
-    /** Create a note and its first native revision in one core transaction, when supported. */
-    createNoteWithRevision?(input: RevisionNoteCreateInput, signal?: AbortSignal): Promise<CreatedRevisionNote>;
+    /** Create a note and its first native revision in one core transaction. */
+    createNoteWithRevision(input: RevisionNoteCreateInput, signal?: AbortSignal): Promise<CreatedRevisionNote>;
     /** Read current note data and capture its native revision id for a protected update. */
     readNoteWithRevision(id: string, signal?: AbortSignal): Promise<RevisionNote>;
     /** Apply note changes only if the supplied native revision id is still current. */
@@ -698,20 +698,20 @@ export interface JoplinBackend {
     /** List one page of a note's immutable native revision history. */
     listNoteRevisions(input: NoteRevisionListInput, signal?: AbortSignal): Promise<Page<NoteRevisionSummary>>;
     /** List combined native history by note IDs, current notebook membership, and native timestamp bounds. */
-    listRevisions(input: ListRevisionsInput, signal?: AbortSignal): Promise<RevisionListPage<CombinedNoteRevisionSummary>>;
+    listRevisions(input?: ListRevisionsInput, signal?: AbortSignal): Promise<RevisionListPage<CombinedNoteRevisionSummary>>;
     /** Read one immutable historical note snapshot. */
     readNoteRevision(input: NoteRevisionReadInput, signal?: AbortSignal): Promise<NoteRevisionSnapshot>;
     /** Compare historical snapshots, defaulting the destination to the latest revision. */
     compareNoteRevisions(input: NoteRevisionCompareInput, signal?: AbortSignal): Promise<NoteRevisionComparison>;
     /** List one page of note conflicts stored on this device. */
-    listConflicts(input: ConflictListInput, signal?: AbortSignal): Promise<Page<ConflictSummary>>;
+    listConflicts(input?: ConflictListInput, signal?: AbortSignal): Promise<Page<ConflictSummary>>;
     /** Read the current conflict copy and original note sides stored on this device. */
     readConflict(input: ConflictReadInput, signal?: AbortSignal): Promise<ConflictReadResult>;
     createNote(input: NewNote, signal?: AbortSignal): Promise<Note>;
     updateNote(id: string, input: NotePatch, signal?: AbortSignal): Promise<Note>;
     /** Create a notebook in the backend. */
-    createNotebook?(input: NewNotebook, signal?: AbortSignal): Promise<Notebook>;
-    /** Rename or move a notebook using native notebook update semantics. */
+    createNotebook(input: NewNotebook, signal?: AbortSignal): Promise<Notebook>;
+    /** Rename or move a notebook; the returned root parent_id is an empty string. */
     updateNotebook(id: string, input: NotebookUpdate, signal?: AbortSignal): Promise<Notebook>;
     /** Move a notebook and its subtree to Joplin Trash. */
     deleteNotebook(id: string, signal?: AbortSignal): Promise<void>;
@@ -726,19 +726,19 @@ export interface JoplinBackend {
     /** Rename a tag using Joplin's native title validation. */
     updateTag(id: string, input: { title: string }, signal?: AbortSignal): Promise<Tag>;
     /** Return safe tag metadata currently attached to a note. */
-    getNoteTags?(noteId: string, signal?: AbortSignal): Promise<Tag[]>;
+    getNoteTags(noteId: string, signal?: AbortSignal): Promise<Tag[]>;
     /** Return all current note IDs carrying a tag, following every backend page. */
     getTagNoteIds?(tagId: string, signal?: AbortSignal): Promise<string[]>;
     /** Return every safe tag reported by the backend. */
-    listAllTags?(signal?: AbortSignal): Promise<Tag[]>;
+    listAllTags(signal?: AbortSignal): Promise<Tag[]>;
     /** Move a note to Trash through the backend. */
-    deleteNote?(id: string, signal?: AbortSignal): Promise<void>;
+    deleteNote(id: string, signal?: AbortSignal): Promise<void>;
     /** Create a tag and return its safe metadata. */
-    createTag?(title: string, signal?: AbortSignal): Promise<Tag>;
+    createTag(title: string, signal?: AbortSignal): Promise<Tag>;
     /** Attach an existing tag to a note. */
-    addTagToNote?(tagId: string, noteId: string, signal?: AbortSignal): Promise<void>;
+    addTagToNote(tagId: string, noteId: string, signal?: AbortSignal): Promise<void>;
     /** Detach a tag from a note. */
-    removeTagFromNote?(tagId: string, noteId: string, signal?: AbortSignal): Promise<void>;
+    removeTagFromNote(tagId: string, noteId: string, signal?: AbortSignal): Promise<void>;
     /** List linked resource metadata for a note, following every core API page. */
     listNoteAttachments(noteId: string, signal?: AbortSignal): Promise<BackendAttachment[]>;
     /** List one page of notes linked to a resource (default page size 20, maximum 100). */
@@ -1080,7 +1080,7 @@ export interface AccountService {
     listNoteSummaries(options?: PageOptions & { notebookId?: string }, signal?: AbortSignal): Promise<Page<AccountNote>>;
     /** Search readable note bodies with literal or per-line regular-expression matching. */
     grepNotes(input: GrepInput, signal?: AbortSignal): Promise<GrepResult>;
-    getNotebook(id: string, signal?: AbortSignal): Promise<{ id: string; title: string }>;
+    getNotebook(id: string, signal?: AbortSignal): Promise<Notebook>;
     getWebCreationRecord(id: string, signal?: AbortSignal): Promise<WebCreationRecord>;
     createWebPlaceholder(input: WebPlaceholder, signal?: AbortSignal): Promise<{ id: string }>;
     getNote(id: string, signal?: AbortSignal): Promise<AccountNote>;
@@ -1104,7 +1104,7 @@ export interface AccountService {
     /** List one account-bound page of native note revisions. */
     listNoteRevisions(input: NoteRevisionListInput, signal?: AbortSignal): Promise<AccountNoteRevisionPage>;
     /** List account revisions across selected notes or current notebook membership. */
-    listRevisions(input: ListRevisionsInput, signal?: AbortSignal): Promise<AccountRevisionListPage>;
+    listRevisions(input?: ListRevisionsInput, signal?: AbortSignal): Promise<AccountRevisionListPage>;
     /** Read an immutable historical snapshot, including after live-note deletion. */
     readNoteRevision(input: NoteRevisionReadInput, signal?: AbortSignal): Promise<AccountNoteRevisionSnapshot>;
     /** Compare two native revisions, defaulting the destination to the latest. */
@@ -1119,7 +1119,7 @@ export interface AccountService {
     listTags(signal?: AbortSignal): Promise<TagListResult>;
     /** Rename a readable tag while preserving its existing note assignments. */
     renameTag(id: string, title: string, signal?: AbortSignal): Promise<Tag & { accountId: string }>;
-    /** Update a notebook title, parent, or both. */
+    /** Update a notebook title or parent; the returned root parent_id is an empty string. */
     updateNotebook(id: string, input: NotebookUpdate, signal?: AbortSignal): Promise<Notebook & { accountId: string }>;
     /** Move a notebook subtree to Joplin Trash. */
     deleteNotebook(id: string, signal?: AbortSignal): Promise<DeletedNotebookResult>;
