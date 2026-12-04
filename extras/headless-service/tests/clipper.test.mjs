@@ -71,8 +71,48 @@ test('private API clip adapter preserves explicit ID/source and does not expose 
 		else res.end(JSON.stringify({ id: folder, title: 'Allowed', encryption_applied: 0, deleted_time: 0 }));
 	});
 	const api = createJoplinClient({ baseUrl: url, token: 'private' });
-	assert.deepEqual(await api.createClipRecord({ id: op, parent_id: folder, title: 'a', body: 'text', source: 'joplin-headless-clip/v1:' + 'a'.repeat(64) }), { id: op });
+	assert.deepEqual(await api.createClipRecord({ id: op, parent_id: folder, title: 'a', body: 'text', source: 'joplin-headless-clip/v1:' + 'a'.repeat(64), source_url: 'https://example.test/' }), { id: op });
 	assert.equal((await api.getClipRecord(op)).body, undefined); assert.equal((await api.getNotebook(folder)).title, 'Allowed'); assert.equal(calls.length, 3);
+});
+
+test('clip API validates create fields before its single POST', async () => {
+	const originalFetch = globalThis.fetch;
+	const calls = [];
+	globalThis.fetch = async (url, options) => {
+		calls.push({ url: String(url), options });
+		return new Response(JSON.stringify({ id: op }), { status: 200 });
+	};
+	try {
+		const api = createJoplinClient({ baseUrl: 'http://127.0.0.1:41184', token: 'private' });
+		const clip = {
+			id: op,
+			parent_id: folder,
+			title: 'Title',
+			body: 'Body',
+			source: 'joplin-headless-clip/v1:' + 'a'.repeat(64),
+			source_url: 'https://example.test/',
+		};
+		for (const invalid of [
+			null,
+			[],
+			{ ...clip, unexpected: 'inert' },
+			{ ...clip, title: 1 },
+			{ ...clip, body: 1 },
+			{ ...clip, source_url: 1 },
+			Object.fromEntries(Object.entries(clip).filter(([key]) => key !== 'source_url')),
+		]) {
+			await assert.rejects(api.createClipRecord(invalid), { code: 'invalid_clip_input' });
+		}
+		assert.equal(calls.length, 0);
+
+		assert.deepEqual(await api.createClipRecord(clip), { id: op });
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].options.method, 'POST');
+		assert.equal(new URL(calls[0].url).pathname, '/notes');
+		assert.deepEqual(JSON.parse(calls[0].options.body), { ...clip, markup_language: 1 });
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
 });
 test('HTTP bearer, Host, Origin, CORS and restricted route policy', async t => {
 	const s = setup(); const origin = 'chrome-extension://' + 'a'.repeat(32);

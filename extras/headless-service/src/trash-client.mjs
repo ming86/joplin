@@ -49,7 +49,7 @@ function actionResult(data, writing) {
 export function createTrashClient(request) {
 	requireValue(typeof request === 'function');
 	const post = (action, values, signal, writeOperation = false) => request(
-		'services/headless', {}, 'POST', { action, ...values }, signal, { writeOperation },
+		'services/headless', {}, 'POST', { ...values, action }, signal, { writeOperation },
 	);
 	/** Keep native action failures recognizable while adding fixed validation context. */
 	function validatedActionResult(response, action, writing, startedAt) {

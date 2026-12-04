@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Worker } from 'node:worker_threads';
 import { createAccountRegistry } from '../index.mjs';
 import { account } from './fixtures.mjs';
 import { createGrepService } from '../src/grep.mjs';
 import { createRegexMatcher } from '../src/grep-matching.mjs';
+import { registerGrepTools } from '../src/mcp/grep-tools.mjs';
 
 const notebookRoot = 'a'.repeat(32);
 const notebookChild = 'b'.repeat(32);
@@ -242,6 +244,83 @@ test('grep validates regular expressions, selections, and matching permissions',
 	readOnlyConfig.permissions = ['write'];
 	const denied = createAccountRegistry([readOnlyConfig], { makeBackend: () => ({}) }).forPrincipal('bob', 'bob');
 	await assert.rejects(denied.grepNotes({ pattern: 'x' }), { code: 'operation_not_permitted' });
+});
+
+test('grep caps patterns at 1024 Unicode code points in both modes and its MCP schema', async () => {
+	const id = '7'.repeat(32);
+	const { service, calls } = fixture(new Map([[id, makeNote(id, notebookRoot, '😀'.repeat(1024))]]));
+	for (const mode of ['literal', 'regex']) {
+		for (const character of ['a', '😀']) {
+			await assert.rejects(service.grepNotes({ pattern: character.repeat(1025), mode }), { code: 'invalid_grep_input' });
+		}
+	}
+	assert.equal(calls.bodyPages, 0);
+	for (const mode of ['literal', 'regex']) {
+		assert.equal((await service.grepNotes({ pattern: '😀'.repeat(1024), mode })).items.length, 1);
+		assert.equal((await service.grepNotes({ pattern: 'a'.repeat(1024), mode })).items.length, 0);
+	}
+	let definition;
+	registerGrepTools((name, description, schema) => { definition = { description, schema }; }, service);
+	assert.equal(definition.schema.properties.pattern.maxLength, 1024);
+	assert.match(definition.description, /30s budget/);
+});
+
+test('regex matchers reject overlapping jobs without disturbing serial matching', async () => {
+	const matcher = createRegexMatcher({ pattern: '^hit$', caseSensitive: true });
+	try {
+		const first = matcher.match({ kind: 'any', body: 'hit' });
+		await assert.rejects(matcher.match({ kind: 'any', body: 'missing' }), { message: 'concurrent_regex_match' });
+		assert.deepEqual(await first, { matched: true });
+		assert.deepEqual(await matcher.match({ kind: 'any', body: 'missing' }), { matched: false });
+	} finally {
+		await matcher.close();
+	}
+});
+
+test('regex workers admit two calls and drain cancellable waiters in FIFO order after termination', async t => {
+	const controller = new AbortController();
+	const matchers = Array.from({ length: 6 }, (_, index) => createRegexMatcher({
+		pattern: '.', caseSensitive: true, signal: index === 2 ? controller.signal : undefined,
+	}));
+	const posted = [];
+	const postMessage = Worker.prototype.postMessage;
+	t.mock.method(Worker.prototype, 'postMessage', function(job) {
+		posted.push(job.body);
+		return postMessage.call(this, job);
+	});
+	let finishTermination;
+	const terminationHeld = new Promise(resolve => { finishTermination = resolve; });
+	const terminate = Worker.prototype.terminate;
+	t.mock.method(Worker.prototype, 'terminate', async function() {
+		const result = await terminate.call(this);
+		await terminationHeld;
+		return result;
+	});
+	const match = index => matchers[index].match({ kind: 'any', body: String(index) });
+	try {
+		await Promise.all([match(0), match(1)]);
+		const aborted = assert.rejects(match(2), { code: 'request_cancelled' });
+		const closed = assert.rejects(match(3), { code: 'request_cancelled' });
+		const third = match(4);
+		const fourth = match(5);
+		controller.abort();
+		await matchers[3].close();
+		await Promise.all([aborted, closed]);
+		assert.deepEqual(posted, ['0', '1']);
+		const closing = matchers[0].close();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepEqual(posted, ['0', '1']);
+		finishTermination();
+		await closing;
+		assert.deepEqual(await third, { matched: true });
+		assert.deepEqual(posted, ['0', '1', '4']);
+		await matchers[1].close();
+		assert.deepEqual(await fourth, { matched: true });
+		assert.deepEqual(posted, ['0', '1', '4', '5']);
+	} finally {
+		finishTermination();
+		await Promise.all(matchers.map(matcher => matcher.close()));
+	}
 });
 
 

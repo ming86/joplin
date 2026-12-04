@@ -59,7 +59,7 @@ export function createMaintenanceClient(request) {
 			}
 			const startedAt = Date.now();
 			const data = await request('services/headless', {}, 'POST', {
-				action: 'maintenanceUpdateNotebook', id: notebookId, ...input,
+				id: notebookId, ...input, action: 'maintenanceUpdateNotebook',
 			}, signal);
 			try {
 				const notebook = notebookResult(data);

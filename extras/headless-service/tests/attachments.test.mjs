@@ -67,6 +67,25 @@ test('attachment service checks read permission, note eligibility, and returns a
 	assert.equal(listed, false, 'ineligible note does not reach its attachment endpoint');
 });
 
+test('listNoteAttachments omits encrypted and locked resources linked to a readable note', async () => {
+	const service = createAttachmentService({
+		backend: bindBackend(fakeBackend({
+			async listNoteAttachments() {
+				return [
+					{ ...metadata },
+					{ ...metadata, id: 'c'.repeat(32), encryption_applied: 1 },
+					{ ...metadata, id: 'd'.repeat(32), encryption_blob_encrypted: 1 },
+					{ ...metadata, id: 'e'.repeat(32), is_locked: 1 },
+				];
+			},
+		})),
+		permit() {},
+		accountId,
+	});
+
+	assert.deepEqual(await service.listNoteAttachments(noteId), [{ ...metadata, accountId }]);
+});
+
 test('attachment service enforces permissions before backend calls and blocks encrypted or locked resources', async () => {
 	let backendCalls = 0;
 	const backend = fakeBackend({

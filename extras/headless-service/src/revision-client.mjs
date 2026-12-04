@@ -163,7 +163,7 @@ function actionResult(data, writing) {
 export function createRevisionClient(request) {
 	requireValue(typeof request === 'function');
 	const post = (action, values, signal, writeOperation = false) => request(
-		'services/headless', {}, 'POST', { action, ...values }, signal, { writeOperation },
+		'services/headless', {}, 'POST', { ...values, action }, signal, { writeOperation },
 	);
 	/** Keep native action failures recognizable while adding fixed validation context. */
 	function validatedActionResult(response, action, writing, startedAt) {
@@ -288,6 +288,9 @@ export function createRevisionClient(request) {
 		},
 		/** Forward a typed combined history query and validate the native result. */
 		async listRevisions(input = {}, signal) {
+			requireValue(record(input) && Object.keys(input).every(key => [
+				'note_ids', 'notebook_ids', 'include_descendants', 'since', 'until', 'page', 'limit',
+			].includes(key)), 'invalid_revision_input');
 			const args = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
 			args.page = input.page === undefined ? 1 : input.page;
 			args.limit = input.limit === undefined ? 20 : input.limit;

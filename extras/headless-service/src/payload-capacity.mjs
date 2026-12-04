@@ -39,9 +39,11 @@ export function createPayloadCapacity({ limitBytes = defaultActivePayloadBytes }
 				 * Reserve a known nonnegative byte count before retaining its payload.
 				 * A rejected reservation leaves both owner and process accounting unchanged.
 				 * @param {number} byteCount Actual bytes about to be retained by the caller.
+				 * @throws {Error} invalid_payload_bytes for a count other than a nonnegative safe integer.
 				 * @throws {ServiceError} resource_capacity_exceeded when the bytes cannot fit.
 				 */
 				reserve(byteCount) {
+					if (!Number.isSafeInteger(byteCount) || byteCount < 0) throw new Error('invalid_payload_bytes');
 					if (released) throw new Error('payload_owner_released');
 					if (byteCount > limitBytes - usedBytes) {
 						const message = ownedBytes + byteCount > limitBytes

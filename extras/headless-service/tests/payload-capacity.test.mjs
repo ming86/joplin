@@ -47,6 +47,21 @@ test('payload capacity shares reservations and leaves ownership unchanged on rej
 	assert.equal(capacity.usedBytes, 0);
 });
 
+test('payload capacity rejects invalid byte counts without changing reservations', () => {
+	const capacity = createPayloadCapacity({ limitBytes: 10 });
+	const owner = capacity.createOwner();
+	owner.reserve(4);
+
+	for (const byteCount of [NaN, undefined, -1]) {
+		assert.throws(() => owner.reserve(byteCount), /invalid_payload_bytes/);
+		assert.equal(owner.usedBytes, 4);
+		assert.equal(capacity.usedBytes, 4);
+	}
+
+	owner.release();
+	assert.equal(capacity.usedBytes, 0);
+});
+
 test('session preserves transport response ownership and releases standalone owners', async () => {
 	const capacity = createPayloadCapacity({ limitBytes: 10 });
 	let observedOwner;

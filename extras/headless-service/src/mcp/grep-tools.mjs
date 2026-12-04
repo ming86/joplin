@@ -12,9 +12,9 @@ const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotent
 /** Register the line-oriented search tool for the exact current note bodies. */
 export function registerGrepTools(add, service) {
 	add('grep_notes',
-		'Exact literal or per-line regex search in note bodies (use search_notes for keyword/filter queries or semantic_search_notes for semantic chunks). Optional note_ids and notebook_ids are unioned (unavailable explicit ids fail). Regex has a 60s budget. Returns revision_id usable with update_note.',
+		'Exact literal or per-line regex search in note bodies (use search_notes for keyword/filter queries or semantic_search_notes for semantic chunks). Optional note_ids and notebook_ids are unioned (unavailable explicit ids fail). Regex has a 30s budget. Returns revision_id usable with update_note.',
 		object({
-			pattern: { type: 'string', minLength: 1, description: 'Literal or per-line regex pattern.' },
+			pattern: { type: 'string', minLength: 1, maxLength: 1024, description: 'Literal or per-line regex pattern.' },
 			mode: { type: 'string', enum: ['literal', 'regex'], default: 'literal', description: 'Match mode.' },
 			case_sensitive: { type: 'boolean', default: true, description: 'Case-sensitive match.' },
 			note_ids: { type: 'array', description: 'Filter by note ids.', items: { ...id } },

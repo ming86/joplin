@@ -316,7 +316,11 @@ export function createJoplinClient(config) {
 				return { id: data.id, parent_id: data.parent_id, source: data.source, deleted_time: data.deleted_time, encryption_applied: data.encryption_applied, is_locked: data.is_locked };
 			} });
 		},
+		/** Creates one clip note with the receipt fields required for safe replay checks. */
 		async createClipRecord(input, signal) {
+			requireValue(input && typeof input === 'object' && !Array.isArray(input), 'invalid_clip_input');
+			requireValue(Object.keys(input).every(key => ['id', 'parent_id', 'title', 'body', 'source', 'source_url'].includes(key)), 'invalid_clip_input');
+			requireValue(typeof input.title === 'string' && typeof input.body === 'string' && typeof input.source_url === 'string', 'invalid_clip_input');
 			identifier(input.id); identifier(input.parent_id);
 			requireValue(typeof input.source === 'string' && /^joplin-headless-clip\/v1:[a-f0-9]{64}$/.test(input.source), 'invalid_clip_receipt');
 			const data = await request('notes', {}, 'POST', { id: input.id, parent_id: input.parent_id, title: input.title, body: input.body, source: input.source, source_url: input.source_url, markup_language: 1 }, signal, {
@@ -429,7 +433,7 @@ export function createJoplinClient(config) {
 		/** Run native ranked keyword search once and return its page with the exact eligible total. */
 		async search(query, options, signal) {
 			requireValue(typeof query === 'string' && query.trim().length > 0, 'invalid_query');
-			return request('services/headless', {}, 'POST', { action: 'searchNotes', query, ...pagination(options) }, signal, {
+			return request('services/headless', {}, 'POST', { query, ...pagination(options), action: 'searchNotes' }, signal, {
 				writeOperation: false,
 				validateResult(data) {
 					requireValue(data && Array.isArray(data.items) && typeof data.hasMore === 'boolean'
@@ -446,7 +450,7 @@ export function createJoplinClient(config) {
 				...(after_id === undefined ? {} : { after_id: identifier(after_id) }),
 				limit: pagination({ limit }).limit,
 			};
-			return request('services/headless', {}, 'POST', { action: 'listScopedNoteBodies', ...values }, signal, {
+			return request('services/headless', {}, 'POST', { ...values, action: 'listScopedNoteBodies' }, signal, {
 				writeOperation: false,
 				validateResult(data) {
 					requireValue(data && Array.isArray(data.items) && typeof data.hasMore === 'boolean'

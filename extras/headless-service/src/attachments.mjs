@@ -43,7 +43,7 @@ export function createAttachmentService({ backend, permit, accountId }) {
 	requireValue(typeof accountId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(accountId));
 
 	return Object.freeze({
-		/** List resource metadata only after confirming the parent note is readable. */
+		/** List unencrypted, unlocked resource metadata for a readable note. */
 		async listNoteAttachments(noteId, signal) {
 			permit('read');
 			identifier(noteId);
@@ -51,7 +51,7 @@ export function createAttachmentService({ backend, permit, accountId }) {
 			if (!noteEligible(note)) throw new ServiceError('note_unavailable');
 			const attachments = await backend().listNoteAttachments(noteId, signal);
 			requireValue(Array.isArray(attachments), 'invalid_attachment_response');
-			return attachments.map(attachment => publicMetadata(attachment, accountId));
+			return attachments.filter(attachmentEligible).map(attachment => publicMetadata(attachment, accountId));
 		},
 		/** Read metadata for an eligible resource without requiring a linked note. */
 		async getAttachment(resourceId, signal) {

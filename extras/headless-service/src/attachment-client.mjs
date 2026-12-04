@@ -157,7 +157,7 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 	/** Send one fixed native write action and preserve uncertainty after any unusable result. */
 	async function writeAction(action, values, signal, expectedId) {
 		const startedAt = Date.now();
-		const response = await request('services/headless', {}, 'POST', { action, ...values }, signal, { writeOperation: true });
+		const response = await request('services/headless', {}, 'POST', { ...values, action }, signal, { writeOperation: true });
 		let data;
 		try { data = actionResult(response); }
 		catch (error) {

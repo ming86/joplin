@@ -46,7 +46,7 @@ function actionResult(data) {
 export function createAttachmentReferenceClient(request) {
 	requireValue(typeof request === 'function');
 	const post = (action, values, signal) => request(
-		'services/headless', {}, 'POST', { action, ...values }, signal, { writeOperation: false },
+		'services/headless', {}, 'POST', { ...values, action }, signal, { writeOperation: false },
 	);
 
 	return Object.freeze({

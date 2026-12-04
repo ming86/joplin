@@ -244,6 +244,15 @@ test('combined revision client forwards both selectors, preserves empty arrays, 
 	assert.deepEqual(invalidCalls[0], { action: 'listRevisions', limit: null, page: 1 });
 });
 
+test('combined revision client rejects null and unexpected selector fields before dispatch', async () => {
+	let dispatches = 0;
+	const client = createRevisionClient(async () => { dispatches++; return {}; });
+	for (const input of [null, { action: 'inert' }]) {
+		await assert.rejects(client.listRevisions(input), { code: 'invalid_revision_input' });
+	}
+	assert.equal(dispatches, 0);
+});
+
 test('combined revision client validates malformed native rows', async () => {
 	const malformed = createRevisionClient(async () => ({
 		items: [{

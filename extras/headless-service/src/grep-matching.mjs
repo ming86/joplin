@@ -11,11 +11,48 @@ import { logOperationError, withDiagnostics } from './diagnostics.mjs';
  */
 
 /** Cumulative elapsed allowance for one call's regex jobs, including message transfer. */
-const regexTimeoutMs = 60_000;
+const regexTimeoutMs = 30_000;
+/** Maximum live regex threads across grep calls in this process. */
+const MAX_CONCURRENT_REGEX_WORKERS = 2;
+/** Slots remain occupied until their owning thread has terminated. */
+let activeWorkers = 0;
+/** FIFO calls waiting to create their first regex thread. */
+const workerWaiters = [];
+
+/** Acquire one thread slot, removing cancelled calls from the FIFO queue. */
+function acquireWorkerSlot(signal) {
+	return new Promise((resolve, reject) => {
+		/** Grant a slot and return an idempotent release operation. */
+		function grant() {
+			signal.removeEventListener('abort', onAbort);
+			activeWorkers++;
+			let released = false;
+			resolve(() => {
+				if (released) return;
+				released = true;
+				activeWorkers--;
+				workerWaiters.shift()?.grant();
+			});
+		}
+		/** Remove only this waiting call without disturbing FIFO order. */
+		function onAbort() {
+			const index = workerWaiters.indexOf(waiter);
+			if (index >= 0) workerWaiters.splice(index, 1);
+			reject(new ServiceError('request_cancelled'));
+		}
+		const waiter = { grant };
+		if (signal.aborted) return onAbort();
+		if (activeWorkers < MAX_CONCURRENT_REGEX_WORKERS) grant();
+		else {
+			workerWaiters.push(waiter);
+			signal.addEventListener('abort', onAbort, { once: true });
+		}
+	});
+}
 
 /**
  * Own one lazy worker for a grep call's serial jobs. Backend I/O between jobs
- * does not spend the allowance. The signal also releases an idle worker while
+ * and waiting for a thread slot do not spend the allowance. The signal also releases an idle worker while
  * the caller waits for its next backend read.
  *
  * @param {{pattern: string, caseSensitive: boolean, signal?: AbortSignal, timeoutMs?: number}} options
@@ -29,13 +66,20 @@ export function createRegexMatcher({ pattern, caseSensitive, signal, timeoutMs =
 	let closed = false;
 	let elapsedMs = 0;
 	let termination = Promise.resolve();
+	/** Release this call's process-wide slot after its thread stops. */
+	let releaseSlot;
+	/** Cancel slot acquisition when the call closes before creating a thread. */
+	const slotController = new AbortController();
 
 	/** Release the thread exactly once and detach the call's abort listener. */
 	function stop() {
 		if (!closed) {
 			closed = true;
 			signal?.removeEventListener('abort', onAbort);
-			if (worker) termination = worker.terminate();
+			slotController.abort();
+			pending?.finish('request_cancelled');
+			if (worker) termination = worker.terminate().finally(() => releaseSlot());
+			else releaseSlot?.();
 		}
 		return termination;
 	}
@@ -51,6 +95,7 @@ export function createRegexMatcher({ pattern, caseSensitive, signal, timeoutMs =
 
 	/** Reject active or future jobs and terminate even if V8 is stuck in RegExp.test. */
 	function fail(code, cause) {
+		if (closed) return;
 		if (pending) pending.finish(code, undefined, cause);
 		else {
 			failure ??= code === 'request_cancelled' ? new ServiceError(code) : boundaryError(code, cause);
@@ -75,14 +120,16 @@ export function createRegexMatcher({ pattern, caseSensitive, signal, timeoutMs =
 		async match(job) {
 			if (failure) throw failure;
 			if (closed) throw new ServiceError('request_cancelled');
-			const started = performance.now();
+			if (pending) throw new Error('concurrent_regex_match');
 			return new Promise((resolve, reject) => {
+				let started;
+				let timer;
 				/** Settle once, charge job time, and release all per-job closures. */
 				const finish = (code, result, cause) => {
 					if (!pending) return;
 					clearTimeout(timer);
 					pending = undefined;
-					elapsedMs += performance.now() - started;
+					if (started !== undefined) elapsedMs += performance.now() - started;
 					if (!code && elapsedMs >= timeoutMs) code = 'regex_timeout';
 					if (code) {
 						failure = code === 'request_cancelled' ? new ServiceError(code) : boundaryError(code, cause);
@@ -90,24 +137,34 @@ export function createRegexMatcher({ pattern, caseSensitive, signal, timeoutMs =
 						reject(failure);
 					} else resolve(result);
 				};
-				const timer = setTimeout(() => fail('regex_timeout'), Math.max(1, Math.ceil(timeoutMs - elapsedMs)));
 				pending = { finish };
-				try {
-					if (!worker) {
-						worker = new Worker(new URL('./grep-matching-worker.mjs', import.meta.url), {
-							workerData: { pattern, caseSensitive },
-						});
-						worker.on('message', result => pending?.finish(undefined, result));
-						worker.on('error', cause => fail('regex_worker_failed', cause));
-						worker.on('exit', () => {
-							if (!closed) fail('regex_worker_failed');
-						});
+				/** Start the timed job only after a thread slot becomes available. */
+				const run = () => {
+					started = performance.now();
+					timer = setTimeout(() => fail('regex_timeout'), Math.max(1, Math.ceil(timeoutMs - elapsedMs)));
+					try {
+						if (!worker) {
+							worker = new Worker(new URL('./grep-matching-worker.mjs', import.meta.url), {
+								workerData: { pattern, caseSensitive },
+							});
+							worker.on('message', result => pending?.finish(undefined, result));
+							worker.on('error', cause => fail('regex_worker_failed', cause));
+							worker.on('exit', () => {
+								if (!closed) fail('regex_worker_failed');
+							});
+						}
+						// Structured clone creates one transient worker-owned body string.
+						worker.postMessage(job);
+					} catch (cause) {
+						fail('regex_worker_failed', cause);
 					}
-					// Structured clone creates one transient worker-owned body string.
-					worker.postMessage(job);
-				} catch (cause) {
-					fail('regex_worker_failed', cause);
-				}
+				};
+				if (worker) run();
+				else acquireWorkerSlot(slotController.signal).then(release => {
+					if (closed) return release();
+					releaseSlot = release;
+					run();
+				}).catch(cause => fail('regex_worker_failed', cause));
 			});
 		},
 		/** Wait for thread cleanup on normal completion, cancellation, or failure. */

@@ -11,6 +11,17 @@ const readable = note => note?.encryption_applied === 0 && !note.deleted_time &&
 const unavailableNoteCodes = new Set(['not_found', 'note_unavailable']);
 /** Opt-in aggregate diagnostics; NODE_DEBUG=joplin-headless enables these fixed, content-free records. */
 const debug = debuglog('joplin-headless');
+/** Maximum pattern code points, matching the MCP JSON Schema string length. */
+const MAX_PATTERN_LENGTH = 1024;
+
+/** Reject oversized patterns without copying the full string into an array. */
+function validatePattern(pattern) {
+	requireValue(typeof pattern === 'string' && pattern.length > 0, 'invalid_grep_input');
+	let length = 0;
+	for (const _ of pattern) {
+		if (++length > MAX_PATTERN_LENGTH) throw new ServiceError('invalid_grep_input');
+	}
+}
 
 /** Validate one selection array and return stable, deduplicated Joplin identifiers. */
 function selectedIds(value) {
@@ -153,7 +164,7 @@ export function createGrepService({ backend, permit, accountId, regexTimeoutMs }
 				'context_before', 'context_after', 'max_line_chars', 'page', 'limit',
 			];
 			requireValue(Object.keys(input).every(key => allowed.includes(key)), 'invalid_grep_input');
-			requireValue(typeof input.pattern === 'string' && input.pattern.length > 0, 'invalid_grep_input');
+			validatePattern(input.pattern);
 			const mode = input.mode ?? 'literal';
 			requireValue(mode === 'literal' || mode === 'regex', 'invalid_grep_input');
 			const caseSensitive = input.case_sensitive ?? true;
