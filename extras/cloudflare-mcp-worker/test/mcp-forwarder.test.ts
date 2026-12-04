@@ -90,6 +90,8 @@ test('forwards authenticated MCP requests without using the registration rate li
 				'MCP-Protocol-Version': '2026-07-28',
 				'Mcp-Session-Id': 'sidecar-session',
 				'Mcp-Session-Terminated': 'true',
+				'Content-Encoding': 'gzip',
+				'Content-Length': '1234',
 				Allow: 'POST',
 				'Retry-After': '15',
 				'WWW-Authenticate': 'Bearer realm="private-sidecar"',
@@ -128,6 +130,8 @@ test('forwards authenticated MCP requests without using the registration rate li
 	assert.equal(response.status, 200);
 	assert.equal(await response.text(), '{"jsonrpc":"2.0","id":1,"result":{}}');
 	assert.equal(response.headers.get('content-type'), 'application/json');
+	assert.equal(response.headers.get('content-encoding'), null);
+	assert.equal(response.headers.get('content-length'), null);
 	assert.equal(response.headers.get('mcp-protocol-version'), '2026-07-28');
 	assert.equal(response.headers.get('mcp-session-id'), null);
 	assert.equal(response.headers.get('mcp-session-terminated'), null);

@@ -18,8 +18,6 @@ const REQUEST_HEADERS = [
 /** Sidecar response headers that describe its body or stateless MCP transport behavior. */
 const RESPONSE_HEADERS = [
 	'allow',
-	'content-encoding',
-	'content-length',
 	'content-type',
 	'mcp-protocol-version',
 	'retry-after',

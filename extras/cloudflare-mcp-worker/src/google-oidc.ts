@@ -1,9 +1,25 @@
-import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload } from 'jose';
+import { createRemoteJWKSet, customFetch, errors, jwtVerify, type JWTPayload } from 'jose';
 
 /** Google's public signing keys for OpenID Connect ID tokens. */
-const GOOGLE_JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
+const GOOGLE_JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'), {
+	[customFetch]: async (url, options) => {
+		try {
+			return await fetch(url, options);
+		} catch (cause) {
+			throw new GoogleJwksFetchError(cause);
+		}
+	},
+});
 /** Issuer values Google may use for a valid ID token. */
 const GOOGLE_ISSUERS = ['https://accounts.google.com', 'accounts.google.com'];
+
+/** Marks errors thrown by the network request that fetches Google's JWKS. */
+class GoogleJwksFetchError extends Error {
+	constructor(cause: unknown) {
+		super('Google signing-key request failed', { cause });
+		this.name = 'GoogleJwksFetchError';
+	}
+}
 
 /** Raised when Google's signing keys cannot be fetched or parsed due to an upstream outage. */
 export class GoogleJwksError extends Error {
@@ -35,11 +51,15 @@ export interface VerifyGoogleIdTokenArgs {
 	expectedNonce: string;
 }
 
-/** Distinguish transient Google JWKS transport/parse failures from invalid token claims or signatures. */
+/** Match only errors raised while fetching or parsing the pinned JOSE remote JWKS. */
 function isJwksUnavailableError(error: unknown): boolean {
-	if (error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid) return true;
-	if (error instanceof errors.JOSEError) return error.code === 'ERR_JOSE_GENERIC';
-	return true;
+	if (error instanceof GoogleJwksFetchError || error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid) return true;
+	return error instanceof errors.JOSEError
+		&& error.code === 'ERR_JOSE_GENERIC'
+		&& [
+			'Expected 200 OK from the JSON Web Key Set HTTP response',
+			'Failed to parse the JSON Web Key Set HTTP response as JSON',
+		].includes(error.message);
 }
 
 /**
@@ -57,7 +77,7 @@ export async function verifyGoogleIdToken(args: VerifyGoogleIdTokenArgs): Promis
 			audience: args.clientId,
 			issuer: GOOGLE_ISSUERS,
 			algorithms: ['RS256'],
-			requiredClaims: ['exp', 'sub', 'email', 'email_verified', 'nonce'],
+			requiredClaims: ['exp', 'iat', 'sub', 'email', 'email_verified', 'nonce'],
 		}));
 	} catch (error) {
 		if (isJwksUnavailableError(error)) {
@@ -66,6 +86,10 @@ export async function verifyGoogleIdToken(args: VerifyGoogleIdTokenArgs): Promis
 		throw error;
 	}
 
+	if ((payload.azp !== undefined || (Array.isArray(payload.aud) && payload.aud.length > 1))
+		&& payload.azp !== args.clientId) {
+		throw new Error('Google ID token authorized party mismatch');
+	}
 	if (payload.nonce !== args.expectedNonce) throw new Error('Google ID token nonce mismatch');
 	return identityFromPayload(payload);
 }

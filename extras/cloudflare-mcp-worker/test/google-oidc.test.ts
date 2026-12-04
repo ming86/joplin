@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { exportJWK, generateKeyPair, SignJWT, type JWK, type JWTPayload } from 'jose';
+import { exportJWK, generateKeyPair, generateSecret, SignJWT, UnsecuredJWT, type JWK, type JWTPayload } from 'jose';
 import { GoogleJwksError, isAllowedGoogleIdentity, verifyGoogleIdToken } from '../src/google-oidc.js';
 
 const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
@@ -51,6 +51,14 @@ test('verifies Google ID tokens and gates on the exact verified email', async t 
 
 		globalThis.fetch = async () => new Response('upstream error', { status: 503 });
 		await assert.rejects(verify(token), GoogleJwksError);
+	});
+
+	await t.test('does not classify arbitrary response processing bugs as JWKS outages', async () => {
+		globalThis.fetch = async () => undefined as unknown as Response;
+		await assert.rejects(
+			verify(await createToken()),
+			error => error instanceof TypeError && !(error instanceof GoogleJwksError),
+		);
 	});
 
 	let jwksRequests = 0;
@@ -110,6 +118,33 @@ test('verifies Google ID tokens and gates on the exact verified email', async t 
 		const missingExpiry = { ...validClaims };
 		delete missingExpiry.exp;
 		await assert.rejects(verify(await createToken(missingExpiry)));
+	});
+
+	await t.test('requires iat and a matching authorized party for multi-audience tokens', async () => {
+		const missingIssuedAt = { ...validClaims };
+		delete missingIssuedAt.iat;
+		await assert.rejects(verify(await createToken(missingIssuedAt)));
+
+		await assert.rejects(verify(await createToken({ ...validClaims, azp: 'another-client' })));
+		await assert.rejects(verify(await createToken({ ...validClaims, aud: [GOOGLE_CLIENT_ID, 'another-client'] })));
+
+		const identity = await verify(await createToken({
+			...validClaims,
+			aud: [GOOGLE_CLIENT_ID, 'another-client'],
+			azp: GOOGLE_CLIENT_ID,
+		}));
+		assert.equal(identity.sub, 'stable-google-subject');
+	});
+
+	await t.test('rejects HS256 and unsecured none tokens', async () => {
+		const secret = await generateSecret('HS256');
+		const hs256Token = await new SignJWT(validClaims)
+			.setProtectedHeader({ alg: 'HS256' })
+			.sign(secret);
+		const unsecuredToken = new UnsecuredJWT(validClaims).encode();
+
+		await assert.rejects(verify(hs256Token), error => !(error instanceof GoogleJwksError));
+		await assert.rejects(verify(unsecuredToken), error => !(error instanceof GoogleJwksError));
 	});
 
 	await t.test('rejects a nonce mismatch and unverified email', async () => {

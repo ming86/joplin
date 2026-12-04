@@ -1,4 +1,4 @@
-import OAuthProvider, { insufficientScope, type OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
+import OAuthProvider, { insufficientScope, OAuthError, type OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
 import { authHandler, MCP_SCOPE } from './auth-handler';
 import type { Bindings, Env } from './env';
 import { isAllowedGoogleIdentity, type GoogleIdentity } from './google-oidc';
@@ -23,6 +23,12 @@ const REFRESH_TOKEN_IDLE_TTL_SECONDS = REFRESH_TOKEN_TTL_SECONDS;
  * outlives its registration record; inactive registrations expire after up to 730 days.
  */
 const CLIENT_REGISTRATION_TTL_SECONDS = 2 * REFRESH_TOKEN_IDLE_TTL_SECONDS;
+
+/** Redirect URI schemes that target system services or network protocols. */
+const BLOCKED_REDIRECT_URI_SCHEMES = new Set([
+	'ftp', 'ftps', 'smb', 'tel', 'sms', 'ssh', 'ws', 'wss', 'about',
+	'chrome', 'edge', 'safari', 'view-source', 'itms-services',
+]);
 
 /** Return a plain-text error response with consistent non-cacheable security headers. */
 function plainError(status: number, message: string, extraHeaders?: HeadersInit): Response {
@@ -55,6 +61,9 @@ function validateConfig(env: Bindings): URL {
 		if (typeof env[key] !== 'string' || env[key].trim().length === 0) {
 			throw new Error(`Missing required binding: ${key}`);
 		}
+	}
+	if (/\s/.test(env.JOPLIN_MCP_BEARER_TOKEN)) {
+		throw new Error('JOPLIN_MCP_BEARER_TOKEN must not contain whitespace');
 	}
 	return origin;
 }
@@ -112,6 +121,28 @@ function createProvider(env: Bindings): OAuthProvider<Env> {
 		scopesSupported: [MCP_SCOPE],
 		requiredScopes: [MCP_SCOPE],
 		allowPrivateUseRedirectUris: true,
+		clientRegistrationCallback({ clientMetadata }) {
+			const redirectUris = clientMetadata.redirect_uris;
+			if (!Array.isArray(redirectUris)) return;
+			for (const redirectUri of redirectUris) {
+				if (typeof redirectUri !== 'string') continue;
+				let scheme: string;
+				try {
+					scheme = new URL(redirectUri).protocol.slice(0, -1);
+				} catch {
+					continue;
+				}
+				if (scheme === 'http' || scheme === 'https') continue;
+				if (BLOCKED_REDIRECT_URI_SCHEMES.has(scheme) || scheme.startsWith('ms-') || scheme.startsWith('search-ms')) {
+					return { code: 'invalid_redirect_uri', description: 'Unsupported redirect URI scheme' };
+				}
+			}
+		},
+		tokenExchangeCallback({ props }) {
+			if (!isAllowedGoogleIdentity(props as GoogleIdentity, env.ALLOWED_GOOGLE_EMAIL)) {
+				throw new OAuthError('invalid_grant', { description: 'Account is not authorized' });
+			}
+		},
 		accessTokenTTL: ACCESS_TOKEN_TTL_SECONDS,
 		refreshTokenTTL: REFRESH_TOKEN_TTL_SECONDS,
 		refreshTokenIdleTTL: REFRESH_TOKEN_IDLE_TTL_SECONDS,
@@ -134,11 +165,17 @@ export default {
 		try {
 			const origin = validateConfig(env);
 			const requestUrl = new URL(request.url);
+			if (requestUrl.origin !== origin.origin) return plainError(404, 'Not found.');
 			if (requestUrl.pathname === '/register') {
-				if (requestUrl.origin !== origin.origin) return plainError(404, 'Not found.');
 				const guarded = await guardedRegistration(request, env);
 				if (guarded instanceof Response) return guarded;
 				request = guarded;
+			}
+			if (requestUrl.pathname === '/authorize' || requestUrl.pathname === '/token') {
+				const route = requestUrl.pathname.slice(1);
+				const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+				const limited = await env.MCP_RATE_LIMITER.limit({ key: `${route}:${ip}` });
+				if (!limited.success) return plainError(429, 'Too many requests.', { 'Retry-After': '60' });
 			}
 			// The provider injects OAUTH_PROVIDER; isolate that mutation to this request.
 			return await createProvider(env).fetch(request, { ...env } as Env, ctx);

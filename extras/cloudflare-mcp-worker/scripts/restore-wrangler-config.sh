@@ -16,6 +16,11 @@ cleanup() {
 	fi
 }
 
+trap cleanup 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # Stage plaintext under ignored .wrangler/ so partial output cannot enter version control.
 umask 077
 if ! mkdir -p .wrangler; then
@@ -27,11 +32,6 @@ if ! temp_file=$(mktemp .wrangler/wrangler.local.jsonc.XXXXXX); then
 	printf '%s\n' 'Could not create a private Wrangler config temp file.' >&2
 	exit 1
 fi
-
-trap cleanup 0
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 # Keep the previous config intact unless SOPS fully decrypts into the private temp file.
 if sops --decrypt wrangler.sops.json > "$temp_file"; then

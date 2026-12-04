@@ -100,6 +100,8 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 	const logs = [];
 
 	const runtime = createRuntime({
+		// This synthetic browser flow exercises each OAuth route several times for one IP.
+		rateLimit: { limit: 100, period: 60 },
 		onStructuredLog: entry => logs.push(entry),
 		sidecarHandler: async request => {
 			const url = new URL(request.url);
@@ -126,7 +128,7 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 				assert.equal(await challenge(form.get('code_verifier')), googleChallenge);
 				const idToken = await new SignJWT({ email, email_verified: true, nonce: googleNonce })
 					.setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer('https://accounts.google.com')
-					.setAudience(CLIENT_ID).setSubject('test-google-subject').setExpirationTime('5m').sign(privateKey);
+					.setAudience(CLIENT_ID).setSubject('test-google-subject').setIssuedAt().setExpirationTime('5m').sign(privateKey);
 				return Response.json({ id_token: idToken });
 			}
 			throw new Error(`Unexpected public HTTP request: ${url.href}`);
@@ -171,13 +173,29 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 	assert.ok(storedClient.registrationExpiresAt >= regNow + expectedClientTtlSeconds - 5);
 	assert.ok(storedClient.registrationExpiresAt <= regNow + expectedClientTtlSeconds + 5);
 
+	// Reject system and network URI handlers while retaining common app callbacks.
+	for (const redirectUri of ['ftp://example/cb', 'ms-msdt:/x']) {
+		const rejected = await send('/register', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				redirect_uris: [redirectUri],
+				token_endpoint_auth_method: 'none',
+				grant_types: ['authorization_code'],
+				response_types: ['code'],
+			}),
+		});
+		assert.equal(rejected.status, 400);
+		assert.equal((await rejected.json()).error, 'invalid_redirect_uri');
+	}
+
 	// Private-use OS URI scheme redirect (RFC 8252) and loopback warning copy on consent.
 	const nativeReg = await send('/register', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({
 			client_name: 'Native MCP App',
-			redirect_uris: ['com.example.mcp:/oauth/callback', 'evilapp://claude.ai/callback', 'http://127.0.0.1:8787/callback'],
+			redirect_uris: ['com.example.mcp:/oauth/callback', 'cursor://callback', 'evilapp://claude.ai/callback', 'http://127.0.0.1:8787/callback'],
 			token_endpoint_auth_method: 'none',
 			grant_types: ['authorization_code', 'refresh_token'],
 			response_types: ['code'],
@@ -185,6 +203,7 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 	});
 	assert.equal(nativeReg.status, 201, await nativeReg.clone().text());
 	const nativeClient = await nativeReg.json();
+	assert.ok(nativeClient.redirect_uris.includes('cursor://callback'));
 	const verifier = 'a'.repeat(43);
 	const codeChallenge = await challenge(verifier);
 	const nativePage = await send(`/authorize?${new URLSearchParams({
@@ -483,6 +502,15 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 test('enforces registration guards, canonical origin isolation, rate limits, and fail-closed config', async t => {
 	const runtime = createRuntime({ rateLimit: { limit: 2, period: 60 } });
 	t.after(() => runtime.dispose());
+	const nonCanonicalPublicOrigin = PUBLIC_URL.replace('https:', 'http:');
+	for (const url of [
+		`${nonCanonicalPublicOrigin}/token`,
+		`${nonCanonicalPublicOrigin}/authorize`,
+		'https://other-host.example.com/authorize',
+	]) {
+		const rejected = await runtime.dispatchFetch(url);
+		assert.equal(rejected.status, 404);
+	}
 
 	// Non-canonical origin requests to /register return 404 without consuming rate-limit quota.
 	for (let i = 0; i < 4; i += 1) {
@@ -550,6 +578,34 @@ test('enforces registration guards, canonical origin isolation, rate limits, and
 	assert.equal(unavailable.status, 503);
 	assert.equal(unavailable.headers.get('Cache-Control'), 'no-store');
 	assert.equal(unavailable.headers.get('X-Content-Type-Options'), 'nosniff');
+
+	const whitespaceToken = createRuntime({ variables: { JOPLIN_MCP_BEARER_TOKEN: 'token with whitespace' } });
+	t.after(() => whitespaceToken.dispose());
+	const whitespaceUnavailable = await whitespaceToken.dispatchFetch(`${PUBLIC_URL}/.well-known/oauth-authorization-server`);
+	assert.equal(whitespaceUnavailable.status, 503);
+});
+
+test('rate limits authorization and token routes by client IP', async t => {
+	const runtime = createRuntime({ rateLimit: { limit: 1, period: 60 } });
+	t.after(() => runtime.dispose());
+	const requests = [
+		['/authorize', { headers: { 'CF-Connecting-IP': '198.51.100.20' } }],
+		['/token', {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/x-www-form-urlencoded',
+				'CF-Connecting-IP': '198.51.100.20',
+			},
+			body: new URLSearchParams(),
+		}],
+	];
+	for (const [path, init] of requests) {
+		const first = await runtime.dispatchFetch(`${PUBLIC_URL}${path}`, init);
+		assert.notEqual(first.status, 429);
+		const limited = await runtime.dispatchFetch(`${PUBLIC_URL}${path}`, init);
+		assert.equal(limited.status, 429);
+		assert.equal(limited.headers.get('Retry-After'), '60');
+	}
 });
 
 test('handles JWKS outages, per-request email revocation, upstream 401->502, and real workerd stack frames', async t => {
@@ -569,7 +625,7 @@ test('handles JWKS outages, per-request email revocation, upstream 401->502, and
 			if (url.href === 'https://oauth2.googleapis.com/token') {
 				const idToken = await new SignJWT({ email: 'allowed@example.com', email_verified: true, nonce: jwksOutageNonce })
 					.setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer('https://accounts.google.com')
-					.setAudience(CLIENT_ID).setSubject('test-google-subject').setExpirationTime('5m').sign(privateKey);
+					.setAudience(CLIENT_ID).setSubject('test-google-subject').setIssuedAt().setExpirationTime('5m').sign(privateKey);
 				return Response.json({ id_token: idToken });
 			}
 			throw new Error(`Unexpected public HTTP request: ${url.href}`);
@@ -646,7 +702,7 @@ test('handles JWKS outages, per-request email revocation, upstream 401->502, and
 			if (url.href === 'https://oauth2.googleapis.com/token') {
 				const idToken = await new SignJWT({ email: 'allowed@example.com', email_verified: true, nonce })
 					.setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer('https://accounts.google.com')
-					.setAudience(CLIENT_ID).setSubject('test-google-subject').setExpirationTime('5m').sign(privateKey);
+					.setAudience(CLIENT_ID).setSubject('test-google-subject').setIssuedAt().setExpirationTime('5m').sign(privateKey);
 				return Response.json({ id_token: idToken });
 			}
 			throw new Error(`Unexpected public HTTP request: ${url.href}`);
@@ -660,7 +716,7 @@ test('handles JWKS outages, per-request email revocation, upstream 401->502, and
 		body: JSON.stringify({
 			redirect_uris: ['https://client.example.test/callback'],
 			token_endpoint_auth_method: 'none',
-			grant_types: ['authorization_code'],
+			grant_types: ['authorization_code', 'refresh_token'],
 			response_types: ['code'],
 		}),
 	})).json();
@@ -697,6 +753,7 @@ test('handles JWKS outages, per-request email revocation, upstream 401->502, and
 			resource: `${PUBLIC_URL}/mcp`,
 		}),
 	})).json();
+	assert.ok(credentials.refresh_token);
 
 	const upstream401 = await send('/mcp', {
 		method: 'POST',
@@ -737,4 +794,25 @@ test('handles JWKS outages, per-request email revocation, upstream 401->502, and
 	assert.equal(revoked.status, 403);
 	assert.equal(revoked.headers.get('Cache-Control'), 'no-store');
 	assert.equal(revoked.headers.get('X-Content-Type-Options'), 'nosniff');
+
+	const revokedRefresh = await revokedRuntime.dispatchFetch(`${PUBLIC_URL}/token`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+		body: new URLSearchParams({
+			grant_type: 'refresh_token',
+			client_id: client.client_id,
+			refresh_token: credentials.refresh_token,
+		}),
+	});
+	assert.equal(revokedRefresh.status, 400);
+	const revokedRefreshError = await revokedRefresh.json();
+	assert.equal(revokedRefreshError.error, 'invalid_grant');
+	assert.equal(revokedRefreshError.error_description, 'Account is not authorized');
+
+	const revokedAccess = await revokedRuntime.dispatchFetch(`${PUBLIC_URL}/mcp`, {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${credentials.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	});
+	assert.equal(revokedAccess.status, 401);
 });
