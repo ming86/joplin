@@ -138,6 +138,8 @@ test('native note chunk replacement rolls back on invalid vector and stale revis
 	await assert.rejects(f.store.publish(n,row.revision,'new-hash',[{ordinal:0,start:0,end:1,text:'x',hash:'h',vector:[1e-50,0]}]),/invalid_embedding_response/);
 	assert.deepEqual(await f.store.rank([1,0]),prior);
 	await f.store.enqueue([noteId]);assert.equal(await f.store.publish(n,row.revision,'new',[]),false);
+	await f.store.fail(noteId, row.revision, 'embedding_input_rejected', null, 'stale-hash');
+	const pending = await f.store.state(noteId); assert.equal(pending.state, 'pending'); assert.equal(pending.observed_fingerprint, null);
 	assert.equal((await f.store.rank([1,0])).length,0); // pending notes not served
 });
 test('native chunk mismatch purges stored vectors and reindexes unchanged source',native,async t=>{
@@ -293,18 +295,25 @@ test('native deterministic note failures skip retries, preserve search and resum
 	for (const kind of ['http400', 'chunkLimit']) await t.test(kind, async t => {
 		const f = await fixture(t, { chunks: { maxBytes: 256, maxChunks: 1 } });
 		const good = 'c'.repeat(32);
-		f.notes.set(good, { ...note, id: good, title: 'cats', body: 'feline' });
-		f.notes.get(noteId).body = kind === 'chunkLimit' ? 'rejected '.repeat(100) : 'rejected';
+		let transportCalls = 0;
 		const transport = createEmbeddingTransport({ baseUrl: 'http://localhost/v1', model: 'fake', remoteProcessing: false }, async (_url, options) => {
+			transportCalls++;
 			const input = JSON.parse(options.body).input;
 			return input.some(text => text.includes('rejected')) ? new Response('', { status: 400 }) : Response.json(vectorResponse(input));
 		});
 		f.setTransport(transport);
 		await f.engine.runOnce();
+		assert.equal((await f.store.state(noteId)).state, 'indexed');
+		// Event enqueue clears the scan fingerprint before the attempted edit fails.
+		f.notes.get(noteId).body = kind === 'chunkLimit' ? 'rejected '.repeat(100) : 'rejected'; f.change();
+		f.notes.set(good, { ...note, id: good, title: 'cats', body: 'feline' }); f.change(good, 1);
+		await f.engine.runOnce();
 		const failed = await f.store.state(noteId);
 		assert.equal(failed.state, 'error');
 		assert.equal(failed.error_code, kind === 'http400' ? 'embedding_input_rejected' : 'note_exceeds_chunk_limit');
 		assert.equal(failed.retry_after, null);
+		assert.equal(failed.observed_fingerprint, noteFingerprint(f.notes.get(noteId), space.preprocessingVersion));
+		assert.equal(f.engine.status().reason, failed.error_code);
 		assert.equal((await f.store.info()).runtime.retry_after, 0);
 		assert.equal((await f.store.state(good)).state, 'indexed');
 		const result = await f.engine.search({ query: 'feline' });
@@ -312,13 +321,15 @@ test('native deterministic note failures skip retries, preserve search and resum
 		assert.deepEqual(result.items.map(item => item.id), [good]);
 
 		// An unchanged full scan must not turn a terminal error back into pending work.
-		const calls = f.calls(); f.advance(600000);
+		const calls = transportCalls; f.advance(600000);
 		await f.engine.runOnce({ rescan: true });
-		assert.equal(f.calls(), calls);
+		assert.equal(transportCalls, calls);
+		assert.deepEqual(await f.store.state(noteId), failed);
 		assert.deepEqual(await f.store.due(Date.now() + 86400000), []);
 		f.notes.get(noteId).body = 'feline edited'; f.change();
 		await f.engine.runOnce();
 		assert.equal((await f.store.state(noteId)).state, 'indexed');
+		assert.equal(transportCalls, calls + 1);
 	});
 });
 test('native cursor reset clears the completed checkpoint before an interrupted first scan page', native, async t => {

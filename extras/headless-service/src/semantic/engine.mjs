@@ -77,10 +77,11 @@ export function createSemanticEngine({ accountId, backend, provider, store, chun
 		}
 		await store.checkpoint({ completedAt: now() });
 	}
-	async function processNote(job, signal) {
+	/** Report the attempted hash before chunking or embedding can fail, without another source read. */
+	async function processNote(job, signal, observed) {
 		const note = await current(job.note_id, signal);
 		if (!isIndexable(note)) { await store.remove(job.note_id); return; }
-		const hash = fingerprint(note);
+		const hash = fingerprint(note); observed(hash);
 		let values = null;
 		if (hash !== job.source_fingerprint) {
 			values = chunkNote(note, settings);
@@ -135,14 +136,15 @@ export function createSemanticEngine({ accountId, backend, provider, store, chun
 			}
 			if (info.runtime.retry_after > 0) await store.pause(0, null);
 			for (const job of await store.due(now())) {
+				let attemptedHash = null;
 				try {
-					await processNote(job, signal); failures = 0; await store.pause(0, null);
+					await processNote(job, signal, hash => { attemptedHash = hash; }); failures = 0; await store.pause(0, null);
 				} catch (error) {
 					aborted(signal);
 					logOperationError(error, { operation: 'semantic_index_note' });
 					const code = error instanceof ServiceError ? error.code : 'semantic_indexing_failed';
 					if (['embedding_input_rejected', 'note_exceeds_chunk_limit'].includes(code)) {
-						await store.fail(job.note_id, job.revision, code, null); continue;
+						await store.fail(job.note_id, job.revision, code, null, attemptedHash); continue;
 					}
 					failures = Math.min(failures + 1, 8);
 					const retryAt = now() + Math.max(Math.min(error.retryAfterMs ?? 0, 86400000), Math.min(300000, 1000 * 2 ** failures));

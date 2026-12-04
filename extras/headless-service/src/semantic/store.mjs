@@ -210,7 +210,8 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 				return true;
 			})),
 			remove: id => queued(() => tx(() => remove(id))),
-			fail: (id, revision, code, retryAfter) => queued(() => run("UPDATE note_state SET state='error',error_code=?,retry_after=? WHERE note_id=? AND revision=?", [code, retryAfter, id, revision])),
+			/** Retain the attempted source hash only while its queued revision still owns the note. */
+			fail: (id, revision, code, retryAfter, hash = null) => queued(() => run("UPDATE note_state SET state='error',error_code=?,retry_after=?,observed_fingerprint=coalesce(?,observed_fingerprint) WHERE note_id=? AND revision=?", [code, retryAfter, hash, id, revision])),
 			pause: (until, code) => queued(() => run('UPDATE runtime_state SET retry_after=?,last_error=?', [until, code])),
 			usage: (tokens, bytes) => queued(() => run('UPDATE usage SET input_tokens=input_tokens+?,prepared_bytes=prepared_bytes+?,requests=requests+1', [tokens ?? 0, bytes])),
 			// Exact, bounded-memory scan. Stored vectors never leave this process.
