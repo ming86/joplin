@@ -135,9 +135,25 @@ test('native note chunk replacement rolls back on invalid vector and stale revis
 	const f=await fixture(t); await f.engine.runOnce(); const prior=await f.store.rank([1,0]);
 	const n=f.notes.get(noteId); const row=await f.store.state(noteId);
 	await assert.rejects(f.store.publish(n,row.revision,'new-hash',[{ordinal:0,start:0,end:1,text:'x',hash:'h',vector:[1]}]),/invalid_embedding/);
+	await assert.rejects(f.store.publish(n,row.revision,'new-hash',[{ordinal:0,start:0,end:1,text:'x',hash:'h',vector:[1e-50,0]}]),/invalid_embedding_response/);
 	assert.deepEqual(await f.store.rank([1,0]),prior);
 	await f.store.enqueue([noteId]);assert.equal(await f.store.publish(n,row.revision,'new',[]),false);
 	assert.equal((await f.store.rank([1,0])).length,0); // pending notes not served
+});
+test('native chunk mismatch purges stored vectors and reindexes unchanged source',native,async t=>{
+	const f=await fixture(t);await f.engine.runOnce();
+	const row=await f.store.state(noteId);
+	await f.store.publish(f.notes.get(noteId),row.revision,row.source_fingerprint,[{ordinal:0,start:0,end:1,text:'stale chunk',hash:'stale-content-hash',vector:[1,0]}]);
+
+	assert.deepEqual(await f.engine.searchChunks({query:'feline'}),{items:[],total:0});
+	const invalidated=await f.store.state(noteId);
+	assert.equal(invalidated.state,'pending');assert.equal(invalidated.source_fingerprint,null);assert.equal(invalidated.observed_fingerprint,null);
+	assert.equal(await storedChunkCount(f.args),0);
+
+	const calls=f.calls();await f.engine.runOnce();
+	assert.equal(f.calls(),calls+1);assert.equal((await f.store.state(noteId)).state,'indexed');
+	assert.equal(await storedChunkCount(f.args),1);
+	assert.equal((await f.engine.searchChunks({query:'feline'})).items.length,1);
 });
 test('native rankChunks returns stable chunk hits and applies note and notebook scopes before top-k',native,async t=>{
 	const f=await fixture(t); const second='c'.repeat(32),third='d'.repeat(32),otherNotebook='e'.repeat(32);
@@ -259,6 +275,14 @@ test('native notebook scope applies before semantic ranking and unsafe query fil
 	const registry=createAccountRegistry([account()],{makeBackend:()=>f.backend,makeSemanticBackend:()=>f.engine});
 	assert.equal((await registry.forPrincipal('alice','alice').search({query:'cat',mode:'semantic'})).executedMode,'semantic');
 	assert.throws(()=>registry.forPrincipal('bob','alice'),/account_not_available/);
+});
+test('native hybrid search includes readable HTML notes outside the semantic index',native,async t=>{
+	const f=await fixture(t);f.notes.delete(noteId);
+	const html='c'.repeat(32);f.notes.set(html,{...note,id:html,title:'HTML cats',body:'<p>cat</p>',markup_language:2});
+	await f.engine.runOnce();assert.equal(await f.store.state(html),undefined);
+	const result=await f.engine.search({query:'cat',mode:'hybrid'});
+	assert.equal(result.executedMode,'hybrid');assert.deepEqual(result.items.map(item=>item.id),[html]);
+	assert.equal(result.items[0].markup_language,2);assert.equal(result.items[0].provenance,'keyword');
 });
 test('native provider outage recovers from persisted pending work without blocking the core',native,async t=>{
 	const f=await fixture(t);f.setTransport(async()=>{throw new ServiceError('embedding_provider_unavailable');});await f.engine.runOnce();assert.equal(f.engine.status().state,'degraded');

@@ -35,6 +35,17 @@ test('explicit unavailable errors, input checks, cancellation and safe provider 
 	await assert.rejects(provider.embed(['one'], 'query', AbortSignal.abort()), code('request_cancelled'));
 });
 
+test('float32 underflow and overflow are rejected before vectors reach the index', async () => {
+	for (const normalization of ['l2', 'none']) {
+		for (const embedding of [[1e-50, 0], [1e40, 0]]) {
+			const provider = bindEmbeddingProvider({ ...space, normalization }, async () => ({ data: [{ index: 0, embedding }] }));
+			await assert.rejects(provider.embed(['one'], 'document'), code('invalid_embedding_response'));
+		}
+	}
+	const provider = bindEmbeddingProvider({ ...space, dimensions: 65536 }, async () => ({ data: [{ index: 0, embedding: Array(65536).fill(1) }] }));
+	assert.equal((await provider.embed(['one'], 'document')).vectors[0][0], 1 / 256);
+});
+
 test('index fingerprint changes with representation, but not unrelated deployment settings', () => {
 	const a = embeddingFingerprint(space);
 	assert.equal(a, embeddingFingerprint({ ...space, apiKey: 'changed', baseUrl: 'other' }));

@@ -47,7 +47,7 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 	const run = (sql, args = []) => new Promise((resolve, reject) => db.run(sql, args, function(error) { error ? reject(error) : resolve(this.changes); }));
 	const one = async (sql, args = []) => (await all(sql, args))[0];
 	async function tx(work) { await exec('BEGIN IMMEDIATE'); try { const result = await work(); await exec('COMMIT'); return result; } catch (e) { await exec('ROLLBACK').catch(() => {}); throw e; } }
-	let tail = Promise.resolve(); let closed = false;
+	let tail = Promise.resolve(); let closed = false; let closePromise;
 	function queued(work) {
 		if (closed) return Promise.reject(new ServiceError('semantic_store_closed'));
 		const job = tail.then(work).catch(error => { throw error instanceof ServiceError ? error : new ServiceError('semantic_store_error', false, undefined, { cause: error }); });
@@ -127,7 +127,8 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 		 */
 		async function rankVector(vector, { limit = 100, notebookId, noteIds, minScore = -1, signal, byChunk = false }) {
 			requireValue(vector.length === space.dimensions && vector.every(Number.isFinite), 'invalid_embedding_response');
-			const norm = Math.hypot(...vector); requireValue(norm > 0 && Number.isFinite(norm), 'invalid_embedding_response');
+			let squared = 0; for (const value of vector) squared += value * value;
+			const norm = Math.sqrt(squared); requireValue(norm > 0 && Number.isFinite(norm), 'invalid_embedding_response');
 			if (notebookId) identifier(notebookId);
 			if (noteIds !== undefined) requireValue(noteIds instanceof Set, 'invalid_configuration');
 			if (byChunk) {
@@ -170,7 +171,7 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 			accountId, generation, spaceFingerprint: fingerprint,
 			info: () => queued(async () => ({ ...(await one('SELECT * FROM sync_state')), counts: await all('SELECT state,count(*) AS count FROM note_state GROUP BY state'), usage: await one('SELECT * FROM usage'), runtime: await one('SELECT * FROM runtime_state') })),
 			state: id => queued(() => one('SELECT * FROM note_state WHERE note_id=?', [identifier(id)])),
-			ids: () => queued(async () => (await all('SELECT note_id FROM note_state')).map(row => row.note_id)),
+			ids: () => queued(async () => (await all("SELECT note_id FROM note_state WHERE state != 'deleted'")).map(row => row.note_id)),
 			/** Commit changed/deleted notes and their event cursor in the same transaction. */
 			enqueue: (ids, cursor, removeIds = []) => queued(() => tx(async () => {
 				for (const id of new Set(ids)) await enqueue(id);
@@ -187,15 +188,20 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 				if (!row || row.state === 'deleted' || (row.state === 'indexed' && row.parent_id !== note.parent_id) || (row.observed_fingerprint !== hash && !(row.state === 'indexed' && row.source_fingerprint === hash && row.parent_id === note.parent_id))) await enqueue(note.id);
 				await run('UPDATE note_state SET observed_fingerprint=? WHERE note_id=?', [hash, note.id]);
 			})),
+			/** Discard mismatched chunks and force a new embedding revision even when the source is unchanged. */
+			invalidate: id => queued(() => tx(() => enqueue(id))),
 			checkpoint: value => queued(() => run('UPDATE sync_state SET rescan_checkpoint=?', [JSON.stringify(value)])),
 			/** Terminal errors have no retry time and remain skipped until a changed observation or event. */
 			due: (now, limit = 20) => queued(() => all("SELECT * FROM note_state WHERE state='pending' OR (state='error' AND retry_after IS NOT NULL AND retry_after<=?) ORDER BY coalesce(retry_after,0),note_id LIMIT ?", [now, limit])),
 			publish: (note, revision, hash, values) => queued(() => tx(async () => {
 				const row = await one('SELECT revision FROM note_state WHERE note_id=?', [note.id]); if (row?.revision !== revision) return false;
 				if (values !== null) {
-					await run('DELETE FROM chunks WHERE note_id=?', [note.id]);
+					await run('DELETE FROM chunks WHERE generation=? AND note_id=?', [generation, note.id]);
 					for (const chunk of values) {
 						requireValue(chunk.vector.length === space.dimensions && chunk.vector.every(n => Number.isFinite(Math.fround(n))), 'invalid_embedding_response');
+						// Check the float32 blob's norm, since finite source numbers can round to zero.
+						let squared = 0; for (const value of chunk.vector) squared += Math.fround(value) ** 2;
+						requireValue(squared > 0 && Number.isFinite(squared), 'invalid_embedding_response');
 						const vector = Buffer.alloc(space.dimensions * 4); chunk.vector.forEach((n, i) => vector.writeFloatLE(n, i * 4));
 						await run('INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?)', [generation, note.id, chunk.ordinal, chunk.start, chunk.end, chunk.hash, space.dimensions, vector, chunk.text.slice(0, 320)]);
 					}
@@ -215,7 +221,13 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 			 * Each candidate preserves the rank fields and adds contentHash from the persisted chunk.
 			 */
 			rankChunks: (vector, { limit = 100, notebookId, noteIds, minScore = -1, signal } = {}) => queued(() => rankVector(vector, { limit, notebookId, noteIds, minScore, signal, byChunk: true })),
-			async close() { if (closed) return; closed = true; await tail; try { await new Promise((resolve, reject) => db.close(error => error ? reject(error) : resolve())); } finally { release(); } },
+			/** Share one shutdown result and retain the lease until queued work and database closure finish. */
+			close() {
+				if (closePromise) return closePromise;
+				closed = true;
+				closePromise = (async () => { await tail; try { await new Promise((resolve, reject) => db.close(error => error ? reject(error) : resolve())); } finally { release(); } })();
+				return closePromise;
+			},
 		});
 	} catch (error) {
 		key = undefined;

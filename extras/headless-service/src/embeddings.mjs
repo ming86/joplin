@@ -64,8 +64,11 @@ export function bindEmbeddingProvider(input, transport) {
 				for (const item of response.data) {
 					requireValue(item && Number.isSafeInteger(item.index) && item.index >= 0 && item.index < texts.length && !vectors[item.index], 'invalid_embedding_response');
 					requireValue(Array.isArray(item.embedding) && item.embedding.length === space.dimensions && item.embedding.every(value => typeof value === 'number' && Number.isFinite(value)), 'invalid_embedding_response');
-					const vector = item.embedding.slice();
-					const norm = Math.hypot(...vector);
+					// Validate the representation persisted by the index, including float32 underflow.
+					const vector = item.embedding.map(Math.fround);
+					let squared = 0;
+					for (const value of vector) squared += value * value;
+					const norm = Math.sqrt(squared);
 					requireValue(norm > 0 && Number.isFinite(norm), 'invalid_embedding_response');
 					vectors[item.index] = space.normalization === 'l2' ? vector.map(value => value / norm) : vector;
 				}

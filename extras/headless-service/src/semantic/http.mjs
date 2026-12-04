@@ -2,6 +2,9 @@ import { endpoint } from '../joplin.mjs';
 import { requireValue, ServiceError } from '../errors.mjs';
 import { requestDiagnostics, withDiagnostics } from '../diagnostics.mjs';
 
+/** Maximum buffered provider JSON response, including any provider metadata. */
+const MAX_EMBEDDING_RESPONSE_BYTES = 32 * 1024 * 1024;
+
 // No client-side body truncation, redirects, vendor SDK, or cross-model fallback.
 // Provider tokenizer/truncation behavior still needs a live endpoint check. The
 // indexer owns resumable retries; interactive requests make one bounded attempt.
@@ -56,13 +59,19 @@ export function createEmbeddingTransport(config, fetchImpl = fetch) {
 				}
 				throw error;
 			}
-			const parts = [];
+			const parts = []; let responseBytes = 0;
 			if (response.body) {
 				stage = 'read_response';
 				const reader = response.body.getReader();
 				try {
 					while (true) {
 						const { done, value } = await reader.read(); if (done) break;
+						responseBytes += value.byteLength;
+						if (responseBytes > MAX_EMBEDDING_RESPONSE_BYTES) {
+							let cause;
+							try { await reader.cancel(); } catch (error) { cause = error; }
+							throw new ServiceError('invalid_embedding_response', false, 'invalid_embedding_response', { cause });
+						}
 						parts.push(Buffer.from(value));
 					}
 				} finally { reader.releaseLock(); }
