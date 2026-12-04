@@ -41,7 +41,7 @@ async function jsonBody(req) {
 		requireValue(value && typeof value === 'object' && !Array.isArray(value), 'invalid_json'); return value;
 	} catch { throw new ServiceError('invalid_json'); }
 }
-const errorStatus = code => ({ operation_not_permitted: 403, stale_note: 409, web_creation_conflict: 409, unsupported_note_format: 409, note_unavailable: 404, not_found: 404, json_required: 415, unsupported_content_encoding: 415, web_request_too_large: 413, web_busy: 429 }[code] ?? (code.startsWith('invalid_') ? 400 : 503));
+const errorStatus = code => ({ operation_not_permitted: 403, note_read_only: 403, stale_note: 409, web_creation_conflict: 409, unsupported_note_format: 409, validation_error: 400, note_unavailable: 404, not_found: 404, json_required: 415, unsupported_content_encoding: 415, web_request_too_large: 413, web_busy: 429 }[code] ?? (code.startsWith('invalid_') ? 400 : 503));
 
 /** Host/Origin binding is explicit; forwarding headers never establish trust.
  * A TLS proxy must preserve Host and Origin. No API token, keys or routes are forwarded to the browser. */

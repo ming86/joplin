@@ -149,7 +149,7 @@ $('save').addEventListener('click', async () => {
 	catch (error) {
 		if (e !== epoch) return;
 		// No automatic retry, and no field edits after an ambiguous write.
-		if (['stale_note', 'unsupported_note_format', 'invalid_web_content', 'operation_not_permitted', 'web_request_too_large', 'not_found', 'note_unavailable', 'web_creation_conflict', 'invalid_web_write', 'invalid_base_version'].includes(error.code)) draft.rejectKnown();
+		if (['stale_note', 'note_read_only', 'validation_error', 'unsupported_note_format', 'invalid_web_content', 'operation_not_permitted', 'web_request_too_large', 'not_found', 'note_unavailable', 'web_creation_conflict', 'invalid_web_write', 'invalid_base_version'].includes(error.code)) draft.rejectKnown();
 		showMessage(error.code === 'stale_note' ? 'This note changed elsewhere. Your draft is retained. Compare the latest version before merging and saving.' : `${error.message} Your draft is retained.${draft.pending ? ' Retry sends exactly the same saved request.' : ''}`);
 	} finally { busy = false; controls(); }
 });

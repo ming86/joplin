@@ -84,6 +84,12 @@ test('native revision guard rejects a stock-style edit after the web preflight',
 	await assert.rejects(f.service.write(input), code('stale_note'));
 	assert.equal(f.notes.get(noteId).body, 'Racing stock edit'); assert.equal(f.writes.length, 0);
 });
+test('native revision read conflicts map to stale_note before the update', async () => {
+	const f = webFixture(), input = update(await f.service.get(noteId));
+	f.backend.readNoteWithRevision = async () => { throw new ServiceError('note_conflict'); };
+	await assert.rejects(f.service.write(input), code('stale_note'));
+	assert.equal(f.writes.length, 0);
+});
 
 test('web create receipts reconcile equivalent inputs with reordered object keys', async () => {
 	const f = webFixture(), input = newWrite();

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { startWebServer, webOrigin } from '../src/web/http.mjs';
 import { loadWebConfig } from '../src/web/config.mjs';
+import { ServiceError } from '../src/errors.mjs';
 import { webFixture, newWrite } from './web-fixtures.mjs';
 import { noteId } from './fixtures.mjs';
 const token = 'synthetic_web_key_'.repeat(3);
@@ -92,6 +93,17 @@ test('real HTTP writes, error contracts and search results exclude full note bod
 	r = await f.call('/api/write', { ...newWrite(), accountId: 'bob' }); assert.equal(r.status, 400); await r.text();
 	r = await f.call('/api/write', { ...newWrite(), body: 'different' }); assert.equal(r.status, 409); await r.text();
 	r = await f.call('/api/write', newWrite(), { headers: { 'Content-Type': 'text/plain' } }); assert.equal(r.status, 415); await r.text();
+});
+test('native read-only and validation rejections return deterministic client errors', async t => {
+	const f = await setup(t); await f.login();
+	const loaded = await f.service.get(noteId);
+	const input = { kind: 'update', operationId: 'e'.repeat(32), noteId, baseVersion: loaded.version, title: 'Updated', body: 'Changed' };
+	f.backend.updateNoteWithRevision = async () => { throw new ServiceError('note_read_only'); };
+	let response = await f.call('/api/write', input);
+	assert.equal(response.status, 403); assert.equal((await response.json()).error, 'note_read_only');
+	f.backend.updateNoteWithRevision = async () => { throw new ServiceError('validation_error', false, 'The request did not pass validation.'); };
+	response = await f.call('/api/write', input);
+	assert.equal(response.status, 400); assert.equal((await response.json()).error, 'validation_error');
 });
 test('semantic/hybrid browser query uses the same bound engine and reports its mode', async t => {
 	const f = await setup(t, { makeSemanticBackend: c => ({ accountId: c.id, status: () => ({ state: 'ready' }), search: async input => ({ accountId: c.id, requestedMode: input.mode, executedMode: input.mode, semantic: { state: 'ready' }, items: [], hasMore: false }) }) });

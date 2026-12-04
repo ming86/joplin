@@ -39,7 +39,7 @@ async function controller(shared = {}) {
 		if (url === '/api/search') return result(200, { items: [], semantic: { state: 'unavailable' }, executedMode: 'keyword', hasMore: false });
 		if (url === '/api/write') {
 			if (shared.failWrite === 'unknown') throw new Error('Synthetic response loss');
-			if (shared.failWrite) return result(409, { error: shared.failWrite });
+			if (shared.failWrite) return result(shared.failWrite === 'note_read_only' ? 403 : shared.failWrite === 'validation_error' ? 400 : 409, { error: shared.failWrite });
 			shared.current = { ...shared.current, note: { ...shared.current.note, title: input.title, body: input.body }, version: 'b'.repeat(64), reconciled: true };
 			return result(200, shared.current);
 		}
@@ -119,8 +119,8 @@ test('expired-session logout and API failures clear account content and disable 
 		assert.equal(c.el('notes').children.length, 0); assert.equal(c.el('workspace').hidden, true); assert.equal(c.el('preview-button').disabled, true);
 	}
 });
-test('known pre-write failures unlock retained drafts and read-only notes disable preview', async () => {
-	for (const failure of ['web_request_too_large', 'not_found', 'note_unavailable', 'web_creation_conflict', 'invalid_web_write', 'invalid_base_version']) {
+test('known write rejections unlock retained drafts and read-only notes disable preview', async () => {
+	for (const failure of ['web_request_too_large', 'not_found', 'note_unavailable', 'web_creation_conflict', 'invalid_web_write', 'invalid_base_version', 'note_read_only', 'validation_error']) {
 		const c = await controller({ failWrite: failure }); await c.loadNote(note.id);
 		await c.input('body', 'Retained draft'); await c.click('save');
 		assert.equal(c.draft.pending, null); assert.equal(c.el('body').readOnly, false); assert.equal(c.draft.value.body, 'Retained draft');

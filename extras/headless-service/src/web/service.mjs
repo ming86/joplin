@@ -85,7 +85,8 @@ export function createWebService({ account, namespace, allowWrites = false, rend
 					if (matches(current, input)) return { ...view(current), reconciled: true };
 					requireValue(current.title === '[Pending web note]' && current.body === '' && current.markup_language === 1 && current.parent_id === input.notebookId, 'web_creation_conflict');
 				} else {
-					current = await account.readNoteWithRevision(id, signal);
+					try { current = await account.readNoteWithRevision(id, signal); }
+					catch (error) { if (error.code === 'note_conflict') throw new ServiceError('stale_note'); throw error; }
 					requireValue(editable(current), 'unsupported_note_format');
 					// A lost PUT reply is reconciled by readable content, not an exactly-once claim.
 					if (matches(current, input)) return { ...view(current), reconciled: true };
