@@ -12,6 +12,8 @@
 !.yarn/patches/**
 !.yarn/joplin-empty-package/
 !.yarn/joplin-empty-package/**
+!.yarn/joplin-missing-package/
+!.yarn/joplin-missing-package/**
 !packages/
 !packages/app-cli/
 !packages/app-cli/**

@@ -378,3 +378,17 @@ instr
 mixmark
 Hrvatski
 Defense
+glyphless
+bfrange
+flate
+Thaana
+assoc
+Hookmark
+unsynced
+ponyfill
+привет
+xcarchive
+nsis
+pluginsdir
+osslsigncode
+sigin

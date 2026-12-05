@@ -7,11 +7,13 @@ import type SettingType from '../Setting';
 import { AppType, SettingItemSubType, SettingItemType, SettingStorage, SyncStartupOperation, SettingItem, SettingButtonStyle } from './types';
 import { defaultListColumns } from '../../services/plugins/api/noteListType';
 import type { PluginSettings } from '../../services/plugins/PluginService';
+import type { BlockedPluginVersions } from '../../services/plugins/utils/blockedVersions';
 import type { PublicPrivateKeyPair } from '../../services/e2ee/ppk/ppk';
 import type { NoteLockKeyConflict } from '../../services/synchronizer/syncInfoUtils';
 import { EmptyObject } from '@joplin/utils/types';
 const ObjectUtils = require('../../ObjectUtils');
 import { toTitleCase } from '../../string-utils';
+import isJoplinServerVariant from '../utils/isJoplinServerVariant';
 
 const customCssFilePath = (Setting: typeof SettingType, filename: string): string => {
 	return `${Setting.value('rootProfileDir')}/${filename}`;
@@ -50,6 +52,17 @@ const buildJoplinServerConnectButton = (syncTargetId: number, syncTargetName: st
 };
 
 const addBetaMarker = (text: string) => _('%s (Beta)', text);
+
+// Duplicates how SyncInfo reads e2ee from syncInfoCache (see syncInfoUtils.ts), since importing it here would be circular.
+// `encryption.enabled` is a legacy setting and doesn't reflect whether encryption is actually enabled.
+const getEncryptionEnabled = (settings: { syncInfoCache?: string }) => {
+	if (!settings.syncInfoCache) return false;
+	try {
+		return !!JSON.parse(settings.syncInfoCache).e2ee?.value;
+	} catch {
+		return true;
+	}
+};
 
 export enum CameraDirection {
 	Back,
@@ -182,6 +195,12 @@ const builtInMetadata = (Setting: typeof SettingType) => {
 		'sync.startupOperation': {
 			value: SyncStartupOperation.None,
 			type: SettingItemType.Int,
+			public: false,
+		},
+
+		'sync.lastPpkConsistencyCheck': {
+			value: { valid: true, ppk: '' },
+			type: SettingItemType.Object,
 			public: false,
 		},
 
@@ -1455,6 +1474,20 @@ const builtInMetadata = (Setting: typeof SettingType) => {
 			autoSave: true,
 		},
 
+		'plugins.blockedVersions': {
+			value: {} as BlockedPluginVersions,
+			type: SettingItemType.Object,
+			public: false,
+			appTypes: [AppType.Desktop, AppType.Mobile],
+		},
+
+		'plugins.blockedRestartNotice': {
+			value: [] as string[],
+			type: SettingItemType.Array,
+			public: false,
+			appTypes: [AppType.Desktop],
+		},
+
 		'plugins.enableWebviewDebugging': {
 			value: false,
 			type: SettingItemType.Bool,
@@ -1634,6 +1667,19 @@ const builtInMetadata = (Setting: typeof SettingType) => {
 			value: {} as CachedPpk,
 			type: SettingItemType.Object,
 			public: false,
+		},
+		'encryption.allowUnencryptedUploads': {
+			value: false,
+			type: SettingItemType.Bool,
+			public: true,
+			storage: SettingStorage.File,
+			section: 'sync',
+			label: () => _('Allow publishing with end-to-end encryption on'),
+			description: () => _('Published notes and their attachments are uploaded without encryption. Also needed to edit notebooks shared by users who don\'t use encryption.'),
+			show: settings => {
+				if (settings['encryption.allowUnencryptedUploads']) return true;
+				return getEncryptionEnabled(settings) && isJoplinServerVariant(settings['sync.target']);
+			},
 		},
 
 		'sync.userId': {
@@ -2275,6 +2321,22 @@ const builtInMetadata = (Setting: typeof SettingType) => {
 			public: false,
 		},
 
+		'sync.lastLocalSyncInfo': {
+			value: '',
+			type: SettingItemType.String,
+			public: false,
+		},
+		'sync.lastRemoteSyncInfo': {
+			value: '',
+			type: SettingItemType.String,
+			public: false,
+		},
+		'sync.lastRemoteSyncInfo.target': {
+			value: -1,
+			type: SettingItemType.Int,
+			public: false,
+		},
+
 		isSafeMode: {
 			value: false,
 			type: SettingItemType.Bool,
@@ -2412,15 +2474,17 @@ const builtInMetadata = (Setting: typeof SettingType) => {
 			advanced: true,
 		},
 
-		// Controls the new conflict resolution UI. It is hidden and turned off by
-		// default so the feature can be developed over multiple releases without
-		// affecting users. Make it public and enable it by default once it is ready.
 		'featureFlag.conflictResolution': {
 			value: false,
 			type: SettingItemType.Bool,
-			public: false,
+			public: true,
 			storage: SettingStorage.File,
+			appTypes: [AppType.Desktop],
+			label: () => _('Enable conflict resolution UI'),
+			description: () => _('Show a view to review and merge the two versions of a conflicted note.'),
+			section: 'general',
 			isGlobal: true,
+			advanced: true,
 		},
 
 		// 'featureFlag.syncAccurateTimestamps': {

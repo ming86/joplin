@@ -112,6 +112,7 @@ test('the Host setting applies only to headless Joplin Server, including its sha
 		const mocks = Object.fromEntries([
 			'../../BaseModel', '../../locale', '../../models/Folder', '../../models/MasterKey', '../../models/Note',
 			'../e2ee/EncryptionService', '../e2ee/ppk/ppk', '../e2ee/utils', '../ResourceService', '../synchronizer/syncInfoUtils', './reducer',
+			'../KvStore',
 		].map(name => [name, {}]));
 		Object.assign(mocks, {
 			'../../JoplinServerApi': Api,

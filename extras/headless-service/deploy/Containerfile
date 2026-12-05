@@ -48,6 +48,7 @@ COPY package.json yarn.lock .yarnrc.yml ./
 COPY .yarn/releases ./.yarn/releases
 COPY .yarn/patches ./.yarn/patches
 COPY .yarn/joplin-empty-package ./.yarn/joplin-empty-package
+COPY .yarn/joplin-missing-package ./.yarn/joplin-missing-package
 # Keep source changes out of the dependency layer. Yarn runs workspace install hooks
 # (preinstall/install/postinstall), and these workspaces have none; their builds run below.
 COPY packages/app-cli/package.json ./packages/app-cli/package.json

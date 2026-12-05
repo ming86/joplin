@@ -14,6 +14,7 @@ function commandHarness({ headless = true, startSync, startDecryption, authentic
 	const app = {
 		gui: () => ({ showConsole() {}, maximizeConsole() {} }),
 		hasGui: () => false,
+		store: () => ({ getState: () => ({ mustResolveE2eeEnabledConflict: false }) }),
 		async refreshCurrentFolder() { calls.refreshed++; },
 	};
 	const sync = {
@@ -34,6 +35,7 @@ function commandHarness({ headless = true, startSync, startDecryption, authentic
 			SYNC_UPGRADE_STATE_IDLE: 0,
 		},
 		'@joplin/lib/services/e2ee/utils': { masterKeysWithoutPassword: async () => [] },
+		'@joplin/utils/Logger': { create: () => ({}) },
 	};
 	const SyncCommand = load('packages/app-cli/app/command-sync.ts', {
 		...common,
@@ -44,13 +46,22 @@ function commandHarness({ headless = true, startSync, startDecryption, authentic
 		'@joplin/lib/services/ResourceFetcher': { instance: () => ({ async fetchAll() { calls.fetched++; }, async waitForAllFinished() {} }) },
 		'@joplin/lib/Synchronizer': { reportToLines: () => [] },
 		'@joplin/lib/services/synchronizer/LockHandler': {},
+		'@joplin/lib/services/synchronizer/utils/plaintextUploadHeldBackItems': {
+			loadPlaintextUploadHeldBackItemGroups: async () => [],
+			PlaintextUploadReason: { None: 'None' },
+		},
 		'@joplin/lib/onedrive-api-node-utils': {},
 		'@joplin/lib/registry': { reg: { syncTarget: () => ({ isAuthenticated: async () => authenticated, synchronizer: async () => sync }) } },
 		md5: () => 'profile-hash',
-		'proper-lockfile': { check: async () => false, lock: async () => { if (lockError) throw lockError; return () => { calls.released++; }; } },
+		'proper-lockfile': { check: async () => false, lock: async () => {
+			if (lockError) throw lockError;
+			return async () => {
+				await Promise.resolve();
+				calls.released++;
+			};
+		} },
 		'fs-extra': { pathExists: async () => true },
 		'@joplin/lib/services/joplinCloudUtils': {},
-		'@joplin/utils/Logger': { create: () => ({}) },
 		'@joplin/lib/uuid': {},
 		'@joplin/lib/services/share/ShareService': { instance: () => ({ maintenance: async () => {} }) },
 		'@joplin/lib/SyncTargetOneDrive': {},
@@ -67,6 +78,7 @@ function commandHarness({ headless = true, startSync, startDecryption, authentic
 			async clearDisabledItems() { calls.cleared++; },
 		}) },
 		'@joplin/lib/models/BaseItem': {},
+		'@joplin/lib/services/e2ee/ppk/ppk': {},
 		'@joplin/lib/shim': {},
 		'@joplin/lib/path-utils': {},
 		'@joplin/lib/services/synchronizer/syncInfoUtils': {},

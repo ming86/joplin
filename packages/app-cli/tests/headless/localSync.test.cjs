@@ -23,6 +23,8 @@ function fixture() {
 	const mocks = Object.fromEntries([
 		'./Setting', '../time', '../markdownUtils', '../locale', '../database',
 		'../services/share/ShareService', './utils/itemCanBeEncrypted',
+		'./utils/checkPlaintextUploadConfirmed', '../services/synchronizer/utils/mustConfirmPlaintextUploads',
+		'../services/share/reducer', '../errors',
 		'../services/synchronizer/syncInfoUtils', '../JoplinError', '@joplin/utils/object', 'moment',
 	].map(name => [name, {}]));
 	Object.assign(mocks, {
