@@ -8,6 +8,10 @@ export interface LogFields {
 	category?: string;
 	/** Stable OAuth provider failure reason slug. */
 	reason?: string;
+	/** OAuth flow that exhausted the daily write budget. */
+	route?: 'register' | 'authorize' | 'upstream';
+	/** Seconds remaining until the daily write budget resets. */
+	retryAfterSeconds?: number;
 	/** Fixed forwarding operation name. */
 	operation?: 'forward_mcp';
 	/** Failed forwarding layer. */

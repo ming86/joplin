@@ -43,6 +43,22 @@
 			"invocation_logs": "ENC[AES256_GCM,data:EbZwDiE=,iv:Nr8pKKTb9k+S78DvCPmMINV4PheokMSh3MyFMuLCWxw=,tag:Nhmqs6BAa3A3PD/4JWWI7A==,type:bool]"
 		}
 	},
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "ENC[AES256_GCM,data:O0gIjegtv6A1DWx4eLONihOz,iv:/4RogbmQ4J8dnZRlLb+/P5cVtyLctFlYYl87zJ+eqM0=,tag:tobkwKa5wuPhEUDK5nzzXQ==,type:str]",
+				"class_name": "ENC[AES256_GCM,data:mTsi9cMqgQBre+3Zl3m9Gg==,iv:27OZJW159zjmL6FglqGC504v2rcHSAOwdgjg2MeHf5o=,tag:X42qB6VCT5+J7+oI9tELPw==,type:str]"
+			}
+		]
+	},
+	"migrations": [
+		{
+			"tag": "ENC[AES256_GCM,data:rzY=,iv:ho4G30PFL7lA5npLATfg2M1rOMkq+eihBGXvbdICsMw=,tag:VDLAzzdxURAbnFdFrBctlQ==,type:str]",
+			"new_sqlite_classes": [
+				"ENC[AES256_GCM,data:f6KumFajHNe02kchvrOUbw==,iv:EAsmqUsLmOeay3BU1On7587tjioMYEaxbqJFLGJmpTA=,tag:0HlTBXfjDvToUP7QK9Azrw==,type:str]"
+			]
+		}
+	],
 	"sops": {
 		"age": [
 			{
@@ -50,8 +66,8 @@
 				"recipient": "age15spfhqw89pcyzysude6x3ml35vqty36d7qaae288apvfrpkww95s0n9567"
 			}
 		],
-		"lastmodified": "2026-11-28T15:25:03Z",
-		"mac": "ENC[AES256_GCM,data:63l4g9hBuVWkZDQksavhccJDqPBpemHgelS7NEFxBnKJoMT4T4x5zLijLJtWatcHpLjyqm2Oj4eHJpVGSTpQCXCbsyqkIp+rZ10lAqi+yGDTEV5XT5vgszKHh2LjKR1kioDX7iRnYo9pVmGI3Z5qHA9ysjDaZjP2bUDrSFa4CPo=,iv:qydQn2XoP/kJT/0X9QCP/pGPwsVvO3ZWwbcgr3jvKhc=,tag:k+9VP7wT+DALjRFvnlE3cg==,type:str]",
+		"lastmodified": "2026-12-07T02:13:47Z",
+		"mac": "ENC[AES256_GCM,data:FvqF6KL3QiqA6Cx9zxIkr5Yk2PC0+SJwQvSc6i8uPq6VhPc6dkIlz+qJ30feRW9FF/lvo4022ar9grAU8xZ5JiTb9kmclhd96qjkTcGnS+BEAyrRAZ/UmpSOfOsrP+I8phUAeJe/2AaKjlQyGj20fHHogqiks0+HkmwWl67v3yg=,iv:vDtTzshPSuhEc0v/CH68EyNI8i5OCaoOUlWdnW2zJPQ=,tag:QxRy8LRAyFjPol/55Qz8CA==,type:str]",
 		"unencrypted_suffix": "_unencrypted",
 		"version": "3.13.3"
 	}

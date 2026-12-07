@@ -50,11 +50,13 @@ function createRuntime({
 				compatibilityDate: '2026-10-21',
 				compatibilityFlags: ['nodejs_compat'],
 				manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents: WORKER_BUNDLE } } },
+				exports: { OAuthWriteBudget: { type: 'durable-object', storage: 'sqlite' } },
 				env: {
 					...Object.fromEntries(Object.entries(envVars).map(([key, value]) => [key, { type: 'text', value }])),
 					// VPC Services require remote connectivity; only this test substitutes a local fetcher.
 					JOPLIN_MCP: sidecarBinding ?? { type: 'fetcher', handler: sidecarHandler },
 					OAUTH_KV: { type: 'kv', id: 'OAUTH_KV' },
+					OAUTH_WRITE_BUDGET: { type: 'durable-object', worker: 'joplin-mcp', exportName: 'OAuthWriteBudget' },
 					MCP_RATE_LIMITER: { type: 'rate-limit', namespace: '1001', simple: rateLimit },
 				},
 			},
@@ -815,4 +817,31 @@ test('handles JWKS outages, per-request email revocation, upstream 401->502, and
 		body: '{}',
 	});
 	assert.equal(revokedAccess.status, 401);
+});
+
+test('rejects dynamic registration when the daily pre-sign-in write budget is exhausted', async t => {
+	const runtime = createRuntime({ rateLimit: { limit: 100, period: 60 } });
+	t.after(() => runtime.dispose());
+	const budget = await runtime.getDurableObjectNamespace('OAUTH_WRITE_BUDGET');
+	const stub = budget.getByName('oauth-writes');
+	for (let reservation = 0; reservation < 100; reservation += 1) {
+		assert.equal(await stub.reserve(), 0);
+	}
+
+	const origin = 'https://client.example.test';
+	const response = await runtime.dispatchFetch(`${PUBLIC_URL}/register`, {
+		method: 'POST',
+		headers: { Origin: origin, 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			redirect_uris: [`${origin}/callback`],
+			token_endpoint_auth_method: 'none',
+			grant_types: ['authorization_code'],
+			response_types: ['code'],
+		}),
+	});
+	assert.equal(response.status, 429);
+	assert.equal(response.headers.get('Access-Control-Allow-Origin'), origin);
+	assert.match(response.headers.get('Access-Control-Expose-Headers') ?? '', /Retry-After/i);
+	assert.ok(Number(response.headers.get('Retry-After')) > 0);
+	assert.equal((await response.json()).error, 'temporarily_unavailable');
 });

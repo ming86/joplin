@@ -4,6 +4,9 @@ import type { Bindings, Env } from './env';
 import { isAllowedGoogleIdentity, type GoogleIdentity } from './google-oidc';
 import { log } from './logger';
 import { mcpForwarder } from './mcp-forwarder';
+import { reserveOAuthWrite } from './oauth-write-budget';
+
+export { OAuthWriteBudget } from './oauth-write-budget';
 
 /** Maximum JSON client registration body; client metadata is small. */
 const MAX_REGISTRATION_BYTES = 16_384;
@@ -49,6 +52,18 @@ function registrationError(request: Request, status: number, message: string, ex
 		if (status === 429) headers.set('Access-Control-Expose-Headers', 'Retry-After');
 	}
 	return plainError(status, message, headers);
+}
+
+/** Add a budget reset hint without dropping provider-generated CORS headers. */
+function withRetryAfter(response: Response, request: Request, seconds: number): Response {
+	const headers = new Headers(response.headers);
+	headers.set('Retry-After', String(seconds));
+	if (request.headers.has('Origin')) {
+		const exposed = headers.get('Access-Control-Expose-Headers')?.split(',').map(value => value.trim()).filter(Boolean) ?? [];
+		if (!exposed.some(value => value.toLowerCase() === 'retry-after')) exposed.push('Retry-After');
+		headers.set('Access-Control-Expose-Headers', exposed.join(', '));
+	}
+	return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 /** Validate required Worker origin and secret bindings so misconfigurations fail closed. */
@@ -98,7 +113,7 @@ async function guardedRegistration(request: Request, env: Bindings): Promise<Req
 }
 
 /** Build provider routes and metadata from the configured canonical public origin. */
-function createProvider(env: Bindings): OAuthProvider<Env> {
+function createProvider(env: Bindings, onRegistrationBudgetDenied: (retryAfterSeconds: number) => void): OAuthProvider<Env> {
 	return new OAuthProvider<Env>({
 		apiRoute: `${env.PUBLIC_URL}/mcp`,
 		apiHandler: {
@@ -121,7 +136,7 @@ function createProvider(env: Bindings): OAuthProvider<Env> {
 		scopesSupported: [MCP_SCOPE],
 		requiredScopes: [MCP_SCOPE],
 		allowPrivateUseRedirectUris: true,
-		clientRegistrationCallback({ clientMetadata }) {
+		async clientRegistrationCallback({ clientMetadata }) {
 			const redirectUris = clientMetadata.redirect_uris;
 			if (!Array.isArray(redirectUris)) return;
 			for (const redirectUri of redirectUris) {
@@ -136,6 +151,12 @@ function createProvider(env: Bindings): OAuthProvider<Env> {
 				if (BLOCKED_REDIRECT_URI_SCHEMES.has(scheme) || scheme.startsWith('ms-') || scheme.startsWith('search-ms')) {
 					return { code: 'invalid_redirect_uri', description: 'Unsupported redirect URI scheme' };
 				}
+			}
+			const retryAfterSeconds = await reserveOAuthWrite(env.OAUTH_WRITE_BUDGET);
+			if (retryAfterSeconds > 0) {
+				onRegistrationBudgetDenied(retryAfterSeconds);
+				log.warn('oauth_write_budget_exhausted', { route: 'register', retryAfterSeconds });
+				return { code: 'temporarily_unavailable', description: 'Daily OAuth write budget exhausted.', status: 429 };
 			}
 		},
 		tokenExchangeCallback({ props }) {
@@ -178,7 +199,12 @@ export default {
 				if (!limited.success) return plainError(429, 'Too many requests.', { 'Retry-After': '60' });
 			}
 			// The provider injects OAUTH_PROVIDER; isolate that mutation to this request.
-			return await createProvider(env).fetch(request, { ...env } as Env, ctx);
+			let registrationRetryAfterSeconds = 0;
+			const response = await createProvider(env, seconds => { registrationRetryAfterSeconds = seconds; })
+				.fetch(request, { ...env } as Env, ctx);
+			return registrationRetryAfterSeconds > 0 && response.status === 429
+				? withRetryAfter(response, request, registrationRetryAfterSeconds)
+				: response;
 		} catch {
 			log.error('worker_request_failed');
 			return plainError(503, 'Service unavailable.');

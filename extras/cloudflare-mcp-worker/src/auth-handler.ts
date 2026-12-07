@@ -2,6 +2,7 @@ import { AuthorizationError, authorizationErrorRedirect, type ConsentDescription
 import type { Env } from './env';
 import { GoogleJwksError, isAllowedGoogleIdentity, verifyGoogleIdToken } from './google-oidc';
 import { log } from './logger';
+import { reserveOAuthWrite } from './oauth-write-budget';
 
 /** Single OAuth scope supported and granted by this proxy. */
 export const MCP_SCOPE = 'mcp';
@@ -60,6 +61,15 @@ function redirect(location: string, headers: Headers): Response {
 	return new Response(null, { status: 302, headers });
 }
 
+/** Reserve one pre-sign-in KV write, preserving cleanup cookies when consent was consumed. */
+async function writeBudgetDenial(env: Env, route: 'authorize' | 'upstream', headers = new Headers()): Promise<Response | undefined> {
+	const retryAfterSeconds = await reserveOAuthWrite(env.OAUTH_WRITE_BUDGET);
+	if (retryAfterSeconds === 0) return undefined;
+	log.warn('oauth_write_budget_exhausted', { route, retryAfterSeconds });
+	headers.set('Retry-After', String(retryAfterSeconds));
+	return failure(429, 'Daily OAuth write budget exhausted.', headers);
+}
+
 /** Encode random bytes or a SHA-256 digest in OAuth's unpadded base64url form. */
 function base64url(bytes: Uint8Array): string {
 	return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -78,6 +88,8 @@ async function authorize(request: Request, env: Env): Promise<Response> {
 		return redirect(authorizationErrorRedirect(authRequest, 'invalid_scope', 'Only the mcp scope is supported.'), new Headers());
 	}
 	const details = await env.OAUTH_PROVIDER.describeConsent(authRequest);
+	const budgetDenial = await writeBudgetDenial(env, 'authorize');
+	if (budgetDenial) return budgetDenial;
 	const consent = await env.OAUTH_PROVIDER.beginConsent(authRequest);
 	consent.headers.set('Content-Type', 'text/html; charset=utf-8');
 	// Omit form-action: Chromium enforces it across 302 form redirects to Google and client redirect_uris.
@@ -107,6 +119,8 @@ async function submitConsent(request: Request, env: Env): Promise<Response> {
 	}
 	if (form.get('decision') !== 'approve') return failure(400, 'Invalid consent decision.');
 	const approved = await env.OAUTH_PROVIDER.approveConsent(request, handle, { scope: [MCP_SCOPE] });
+	const budgetDenial = await writeBudgetDenial(env, 'upstream', approved.headers);
+	if (budgetDenial) return budgetDenial;
 	const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
 	const nonce = base64url(crypto.getRandomValues(new Uint8Array(32)));
 	const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
