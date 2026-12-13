@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { createAccountRegistry } from '../index.mjs';
 import { createTools } from '../src/mcp/tools.mjs';
 import { spawn } from 'node:child_process';
@@ -22,6 +23,27 @@ function assertBodyMeasurements(value, body, totalLines) {
 	assert.equal(value.body_size_bytes, Buffer.byteLength(body, 'utf8'));
 	assert.equal(value.body_sha256, createHash('sha256').update(body, 'utf8').digest('hex'));
 	assert.equal(value.body_total_line_count, totalLines);
+}
+
+/** Inspect the disposable receiver's fetch state without requesting either attachment. */
+async function readAttachmentFetchState(databasePath, key, ids) {
+	const sqlite = createRequire(path.resolve(cli))(sqliteModule);
+	const db = await new Promise((resolve, reject) => {
+		const connection = new sqlite.Database(databasePath, sqlite.OPEN_READONLY, error => error ? reject(error) : resolve(connection));
+	});
+	try {
+		await new Promise((resolve, reject) => db.exec(`PRAGMA key = "x'${key}'"; PRAGMA cipher_compatibility = 4;`, error => error ? reject(error) : resolve()));
+		const rows = await new Promise((resolve, reject) => db.all(`
+			SELECT resource_id, fetch_status, EXISTS (
+				SELECT 1 FROM resources_to_download WHERE resource_id = state.resource_id
+			) AS queued
+			FROM resource_local_states AS state
+			WHERE resource_id IN (?, ?)
+		`, ids, (error, result) => error ? reject(error) : resolve(result)));
+		return Object.fromEntries(rows.map(({ resource_id, fetch_status, queued }) => [resource_id, { fetch_status, queued }]));
+	} finally {
+		await new Promise((resolve, reject) => db.close(error => error ? reject(error) : resolve()));
+	}
 }
 
 test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync and normal-mode client', {
@@ -68,7 +90,9 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	const portServer = net.createServer(); portServer.listen(0, '127.0.0.1'); await once(portServer, 'listening');
 	const port = portServer.address().port; await new Promise(r => portServer.close(r));
 	const baseUrl = `http://127.0.0.1:${port}`;
-	await command(['config', '--import'], JSON.stringify({ 'sync.target': 2, 'sync.2.path': syncPath, 'api.port': port, 'api.token': token }));
+	await command(['config', '--import'], JSON.stringify({
+		'sync.target': 2, 'sync.2.path': syncPath, 'sync.resourceDownloadMode': 'manual', 'api.port': port, 'api.token': token,
+	}));
 	// Upstream testing flag with a freshly generated disposable secret; nothing logged or uploaded.
 	await command(['e2ee', 'enable', '--password', password]);
 	assert.match(await command(['e2ee', 'status']), /Enabled/);
@@ -482,9 +506,65 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	assert.equal((await reader.call('read_note', { id: noteId, accountId: 'other' })).isError, true);
 	await reader.close(); await stop(daemon); assert.equal(daemon.exitCode, 0);
 	assert.ok(!fs.readFileSync(path.join(profile, 'database.sqlite')).includes(Buffer.from(marker)));
+
+	// The normal-mode client publishes both files while the manual-mode receiver is stopped.
+	const incomingNoteTitle = 'Incoming manual attachments';
+	const requestedBytes = Buffer.from([0, 255, 19, 128, 42, 10]);
+	const requestedFile = path.join(dir, 'manual-requested.bin');
+	const idleFile = path.join(dir, 'manual-idle.bin');
+	fs.writeFileSync(requestedFile, requestedBytes);
+	fs.writeFileSync(idleFile, Buffer.from([245, 2, 7, 0]));
+	await command(['mkbook', 'Incoming attachment fixture'], '', false);
+	await command(['mknote', incomingNoteTitle], '', false);
+	await command(['attach', incomingNoteTitle, requestedFile], '', false);
+	await command(['attach', incomingNoteTitle, idleFile], '', false);
+	const incomingNote = await command(['cat', incomingNoteTitle, '--verbose'], '', false);
+	const incomingNoteId = incomingNote.match(/^id: ([a-f0-9]{32})$/m)?.[1];
+	const requestedId = incomingNote.match(/\[manual-requested\.bin\]\(:\/([a-f0-9]{32})\)/)?.[1];
+	const idleId = incomingNote.match(/\[manual-idle\.bin\]\(:\/([a-f0-9]{32})\)/)?.[1];
+	assert.ok(incomingNoteId && requestedId && idleId, 'normal-mode note has its ID and both attachment links');
+	assert.notEqual(requestedId, idleId);
+	const incomingIds = [requestedId, idleId];
+	await command(['sync'], '', false);
+	for (const id of incomingIds) {
+		const remoteBlob = fs.readFileSync(path.join(syncPath, '.resource', id));
+		assert.match(remoteBlob.subarray(0, 5).toString('ascii'), /^JED\d{2}$/);
+	}
+
 	const restarted = start(['serve']); await until(() => restarted.out.includes('headless: private API ready'), 'restart API unready');
 	const again = new StdioTestClient(configFile); t.after(() => again.close()); await again.initialize();
 	assert.equal((await again.call('read_note', { id: noteId })).structuredContent.body, `${marker} revised 😀\n${uploaded.structuredContent.markdown_link}`);
+
+	// Wait for native sync and metadata decryption before exercising the MCP attachment tools.
+	await until(async () => {
+		const note = await again.call('read_note', { id: incomingNoteId });
+		if (note.isError || !incomingIds.every(id => note.structuredContent.body.includes(`:/${id}`))) return false;
+		const { items } = await raw('/resources?fields=id,encryption_applied&limit=100');
+		return incomingIds.every(id => items.some(item => item.id === id && item.encryption_applied === 0));
+	}, 'incoming note and attachment metadata did not decrypt');
+	const databasePath = path.join(profile, 'database.sqlite');
+	const idleFetchState = { fetch_status: 0, queued: 0 };
+	const bothIdle = { [requestedId]: idleFetchState, [idleId]: idleFetchState };
+	assert.deepEqual(await readAttachmentFetchState(databasePath, key, incomingIds), bothIdle);
+	const listed = await again.call('list_note_attachments', { note_id: incomingNoteId });
+	assert.equal(listed.isError, false, JSON.stringify(listed));
+	assert.deepEqual(listed.structuredContent.attachments.map(item => [item.id, item.encryption_blob_encrypted]).sort(),
+		incomingIds.map(id => [id, 1]).sort());
+	assert.deepEqual(await readAttachmentFetchState(databasePath, key, incomingIds), bothIdle, 'listing leaves both files idle');
+
+	// Reading one ID fetches and decrypts that file and leaves the other attachment idle.
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const read = await again.call('read_attachment', { id: requestedId });
+		assert.equal(read.isError, false, JSON.stringify(read));
+		assert.equal(read.structuredContent.encryption_blob_encrypted, 0);
+		assert.equal(read.content[1].type, 'resource');
+		assert.deepEqual(Buffer.from(read.content[1].resource.blob, 'base64'), requestedBytes);
+		const state = await readAttachmentFetchState(databasePath, key, incomingIds);
+		assert.equal(state[requestedId].fetch_status, 2);
+		assert.deepEqual(state[idleId], idleFetchState);
+	}
 	await again.close(); await stop(restarted); assert.equal(restarted.exitCode, 0);
+	assert.match(await command(['config', 'sync.resourceDownloadMode']), /^sync\.resourceDownloadMode = manual\b/m);
 	t.diagnostic('PASS read-only enforcement, account-argument rejection and encrypted-core restart persistence');
+	t.diagnostic('PASS manual E2EE attachment listing and repeated plaintext reads with the other attachment idle');
 });

@@ -149,11 +149,18 @@ test('attachment resource reads check the canonical URI before reading file byte
 	const service = {
 		async getAttachment(id, signal) {
 			calls.push(['metadata', id, signal]);
-			return { id: resourceId, filename };
+			return {
+				id: resourceId, filename, encryption_applied: 0,
+				encryption_blob_encrypted: 1, is_locked: 0,
+			};
 		},
 		async readAttachment(id, signal) {
 			calls.push(['bytes', id, signal]);
-			return { id: resourceId, filename, mime: 'image/png', contentBase64: 'AQID' };
+			return {
+				id: resourceId, filename, mime: 'image/png',
+				encryption_applied: 0, encryption_blob_encrypted: 0, is_locked: 0,
+				contentBase64: 'AQID',
+			};
 		},
 	};
 	const session = createMcpSession(service, { stateless: true });

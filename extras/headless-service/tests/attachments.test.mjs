@@ -67,7 +67,7 @@ test('attachment service checks read permission, note eligibility, and returns a
 	assert.equal(listed, false, 'ineligible note does not reach its attachment endpoint');
 });
 
-test('listNoteAttachments omits encrypted and locked resources linked to a readable note', async () => {
+test('listNoteAttachments keeps decrypted metadata while omitting encrypted or locked resources', async () => {
 	const service = createAttachmentService({
 		backend: bindBackend(fakeBackend({
 			async listNoteAttachments() {
@@ -83,7 +83,10 @@ test('listNoteAttachments omits encrypted and locked resources linked to a reada
 		accountId,
 	});
 
-	assert.deepEqual(await service.listNoteAttachments(noteId), [{ ...metadata, accountId }]);
+	assert.deepEqual(await service.listNoteAttachments(noteId), [
+		{ ...metadata, accountId },
+		{ ...metadata, id: 'd'.repeat(32), encryption_blob_encrypted: 1, accountId },
+	]);
 });
 
 test('attachment service enforces permissions before backend calls and blocks encrypted or locked resources', async () => {
@@ -98,10 +101,12 @@ test('attachment service enforces permissions before backend calls and blocks en
 	await assert.rejects(denied.updateAttachment(resourceId, { title: 'renamed' }), error => error.code === 'operation_not_permitted');
 	assert.equal(backendCalls, 0);
 
-	for (const state of [{ encryption_applied: 1 }, { encryption_blob_encrypted: 1 }, { is_locked: 1 }]) {
+	for (const state of [{ encryption_applied: 1 }, { is_locked: 1 }]) {
 		const service = createAttachmentService({ backend: bindBackend(fakeBackend({ async getAttachment() { return { ...metadata, ...state }; } })), permit() {}, accountId });
 		await assert.rejects(service.getAttachment(resourceId), error => error.code === 'attachment_unavailable');
 	}
+	const pendingBlob = createAttachmentService({ backend: bindBackend(fakeBackend({ async getAttachment() { return { ...metadata, encryption_blob_encrypted: 1 }; } })), permit() {}, accountId });
+	assert.deepEqual(await pendingBlob.getAttachment(resourceId), { ...metadata, encryption_blob_encrypted: 1, accountId });
 
 	const missing = createAttachmentService({ backend: bindBackend(fakeBackend({ async getAttachment() { throw new ServiceError('not_found'); } })), permit() {}, accountId });
 	await assert.rejects(missing.getAttachment(resourceId), error => error.code === 'attachment_unavailable');
@@ -131,6 +136,33 @@ test('read_attachment returns bytes only in one embedded resource block', async 
 	});
 	assert.equal(Object.hasOwn(result.structuredContent, 'contentBase64'), false);
 	assert.equal(result.content[0].text.includes('AAECAw=='), false);
+});
+
+test('read_attachment never returns bytes when native preparation leaves the blob encrypted', async () => {
+	let returned;
+	const service = createAttachmentService({
+		backend: bindBackend(fakeBackend({
+			async readAttachment() {
+				returned = true;
+				return { ...metadata, encryption_blob_encrypted: 1, filename: 'diagram.png', contentBase64: 'ZW5jcnlwdGVk' };
+			},
+		})),
+		permit() {},
+		accountId,
+	});
+	await assert.rejects(service.readAttachment(resourceId), { code: 'attachment_unavailable' });
+	assert.equal(returned, true);
+});
+
+test('read_attachment reports a missing prepared plain file as unavailable', async () => {
+	const service = createAttachmentService({
+		backend: bindBackend(fakeBackend({
+			async readAttachment() { throw new ServiceError('not_found'); },
+		})),
+		permit() {},
+		accountId,
+	});
+	await assert.rejects(service.readAttachment(resourceId), { code: 'attachment_unavailable' });
 });
 
 test('create and update tools are registered only when writes are enabled and upload stays separate from note edits', async () => {
@@ -165,6 +197,17 @@ test('update_attachment refuses encrypted resources before changing their bytes 
 		accountId,
 	});
 	await assert.rejects(service.updateAttachment(resourceId, { contentBase64: 'AQID' }), error => error.code === 'attachment_unavailable');
+	assert.equal(writes, 0);
+
+	const pendingBlob = createAttachmentService({
+		backend: bindBackend(fakeBackend({
+			async getAttachment() { return { ...metadata, encryption_blob_encrypted: 1 }; },
+			async updateAttachment() { writes++; return { ...metadata }; },
+		})),
+		permit() {},
+		accountId,
+	});
+	await assert.rejects(pendingBlob.updateAttachment(resourceId, { contentBase64: 'AQID' }), { code: 'attachment_unavailable' });
 	assert.equal(writes, 0);
 });
 

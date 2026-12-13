@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAttachmentClient } from '../src/attachment-client.mjs';
+import { createJoplinClient } from '../src/joplin.mjs';
 import { logOperationError } from '../src/diagnostics.mjs';
 import { createPayloadCapacity } from '../src/payload-capacity.mjs';
 
@@ -49,6 +50,7 @@ function createFixture() {
 		}
 		if (method === 'POST' && route === 'services/headless') {
 			if (actionReply !== undefined) return actionReply;
+			if (body.action === 'prepareAttachmentRead') return resources.get(body.id);
 			if (body.action === 'createAttachment') {
 				return resource(createdResourceId, {
 					title: body.title ?? body.filename,
@@ -81,10 +83,14 @@ function createFixture() {
 	};
 }
 
-test('attachment listing follows Data API pages and binary reads still fetch the resource file', async t => {
+test('attachment listing follows Data API pages and reads prepare native decryption before fetching plaintext', async t => {
 	const fixture = createFixture();
+	fixture.resources.set(secondResourceId, resource(secondResourceId, {
+		title: 'second.txt', mime: 'text/plain', file_extension: 'txt', encryption_blob_encrypted: 1,
+	}));
 	const listed = await fixture.client.listNoteAttachments(noteId);
 	assert.deepEqual(listed.map(item => item.id), [firstResourceId, secondResourceId]);
+	assert.equal(listed[1].encryption_blob_encrypted, 1, 'decrypted metadata remains listable while the local blob is pending decryption');
 	const pageCalls = fixture.calls.filter(call => call.route === `notes/${noteId}/resources`);
 	assert.equal(pageCalls.length, 2);
 	assert.deepEqual(pageCalls.map(call => [call.params.page, call.params.order_by, call.params.order_dir]), [
@@ -112,6 +118,86 @@ test('attachment listing follows Data API pages and binary reads still fetch the
 	assert.equal(read.contentBase64, fixture.files.get(firstResourceId).toString('base64'));
 	assert.equal(read.size, fixture.files.get(firstResourceId).length);
 	assert.equal(fixture.calls.some(call => call.route === `resources/${firstResourceId}/file`), false);
+	assert.deepEqual(fixture.calls.filter(call => call.route === 'services/headless').map(call => call.body), [
+		{ action: 'prepareAttachmentRead', id: firstResourceId },
+	]);
+	assert.equal(fixture.calls.find(call => call.route === 'services/headless').options.writeOperation, false);
+});
+
+test('readAttachment refuses an encrypted result from native preparation before fetching file bytes', async () => {
+	const fixture = createFixture();
+	fixture.setActionReply(resource(firstResourceId, { encryption_blob_encrypted: 1 }));
+	const originalFetch = globalThis.fetch;
+	let fileRequests = 0;
+	globalThis.fetch = async () => { fileRequests++; return new Response('must not be read'); };
+	try {
+		await assert.rejects(fixture.client.readAttachment(firstResourceId), { code: 'attachment_unavailable' });
+	} finally { globalThis.fetch = originalFetch; }
+	assert.equal(fileRequests, 0);
+});
+
+test('readAttachment maps a known native preparation failure without exposing backend text', async () => {
+	const fixture = createFixture();
+	fixture.setActionReply({ error: { code: 'attachment_unavailable', message: 'private native detail', applied: false } });
+	const originalFetch = globalThis.fetch;
+	let fileRequests = 0;
+	globalThis.fetch = async () => { fileRequests++; return new Response('must not be read'); };
+	try {
+		await assert.rejects(fixture.client.readAttachment(firstResourceId), error => {
+			assert.equal(error.code, 'attachment_unavailable');
+			assert.notEqual(error.message, 'private native detail');
+			assert.equal(error.diagnostics.operation, 'prepareAttachmentRead');
+			assert.equal(error.diagnostics.stage, 'validation');
+			return true;
+		});
+	} finally { globalThis.fetch = originalFetch; }
+	assert.equal(fileRequests, 0);
+});
+
+test('native preparation gets a 35-second minimum through the Joplin client while other requests keep their configured timeout', async t => {
+	const timeouts = [];
+	const originalTimeout = AbortSignal.timeout;
+	t.mock.method(AbortSignal, 'timeout', timeoutMs => {
+		timeouts.push(timeoutMs);
+		return originalTimeout.call(AbortSignal, timeoutMs);
+	});
+	t.mock.method(globalThis, 'fetch', async (input, options) => {
+		const url = new URL(input);
+		if (url.pathname === `/notes/${noteId}`) return Response.json({ id: noteId, title: 'note', body: '' });
+		if (url.pathname === '/services/headless') {
+			assert.equal(options.method, 'POST');
+			assert.deepEqual(JSON.parse(options.body), { action: 'prepareAttachmentRead', id: firstResourceId });
+			return Response.json(resource(firstResourceId));
+		}
+		if (url.pathname === `/resources/${firstResourceId}/file`) return new Response(Uint8Array.from([1, 2, 3]));
+		throw new Error(`Unexpected request: ${url.pathname}`);
+	});
+
+	const defaultClient = createJoplinClient({ baseUrl: 'http://127.0.0.1/', token });
+	await defaultClient.getNote(noteId);
+	await defaultClient.readAttachment(firstResourceId);
+	const longerClient = createJoplinClient({ baseUrl: 'http://127.0.0.1/', token, timeoutMs: 50000 });
+	await longerClient.readAttachment(firstResourceId);
+
+	assert.deepEqual(timeouts, [10000, 35000, 10000, 50000, 50000]);
+});
+
+test('attachment preparation caller cancellation retains its diagnostics and configured minimum timeout', async t => {
+	const originalTimeout = AbortSignal.timeout;
+	t.mock.method(AbortSignal, 'timeout', timeoutMs => originalTimeout.call(AbortSignal, timeoutMs));
+	t.mock.method(globalThis, 'fetch', async (_input, { signal }) => {
+		await new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+	});
+	const controller = new AbortController();
+	const pending = createJoplinClient({ baseUrl: 'http://127.0.0.1/', token }).readAttachment(firstResourceId, controller.signal);
+	controller.abort();
+	await assert.rejects(pending, error => {
+		assert.equal(error.code, 'request_cancelled');
+		assert.equal(error.cause, controller.signal.reason);
+		assert.equal(error.diagnostics.operation, 'prepareAttachmentRead');
+		assert.equal(error.diagnostics.timeoutMs, 35000);
+		return true;
+	});
 });
 
 test('attachment pagination rejects empty continuations and stops at its page bound', async () => {
