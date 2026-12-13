@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAttachmentClient } from '../src/attachment-client.mjs';
+import { createAttachmentService } from '../src/attachments.mjs';
 import { createJoplinClient } from '../src/joplin.mjs';
 import { logOperationError } from '../src/diagnostics.mjs';
 import { createPayloadCapacity } from '../src/payload-capacity.mjs';
@@ -122,6 +123,72 @@ test('attachment listing follows Data API pages and reads prepare native decrypt
 		{ action: 'prepareAttachmentRead', id: firstResourceId },
 	]);
 	assert.equal(fixture.calls.find(call => call.route === 'services/headless').options.writeOperation, false);
+});
+
+test('legacy -1 resource size is omitted from metadata while invalid negative sizes remain rejected', async () => {
+	const fixture = createFixture();
+	fixture.resources.set(secondResourceId, resource(secondResourceId, {
+		title: 'legacy.pdf', mime: 'application/pdf', file_extension: 'pdf', size: -1, encryption_blob_encrypted: 1,
+	}));
+	const listed = await fixture.client.listNoteAttachments(noteId);
+	assert.equal(Object.hasOwn(listed[1], 'size'), false);
+	const single = await fixture.client.getAttachment(secondResourceId);
+	assert.equal(Object.hasOwn(single, 'size'), false);
+
+	fixture.resources.set(firstResourceId, resource(firstResourceId, { size: -1 }));
+	const updated = await fixture.client.updateAttachment(firstResourceId, { title: 'renamed legacy' });
+	assert.equal(updated.title, 'renamed legacy');
+	assert.equal(Object.hasOwn(updated, 'size'), false);
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = async () => new Response(Uint8Array.from([9, 8, 7, 6]));
+	try {
+		const read = await fixture.client.readAttachment(firstResourceId);
+		assert.equal(read.size, 4);
+	} finally { globalThis.fetch = originalFetch; }
+
+	fixture.resources.set(firstResourceId, resource(firstResourceId, { size: -2 }));
+	await assert.rejects(fixture.client.getAttachment(firstResourceId), { code: 'invalid_backend_response' });
+});
+
+test('prepareAttachmentRead transport failures preserve read semantics and never mask core 404 version skew', async t => {
+	const joplin = createJoplinClient({ baseUrl: 'http://127.0.0.1/', token });
+	const service = createAttachmentService({ backend: () => joplin, permit: () => {}, accountId: 'personal' });
+
+	t.mock.method(globalThis, 'fetch', async () => {
+		throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+	});
+	await assert.rejects(joplin.readAttachment(firstResourceId), error => {
+		assert.equal(error.code, 'backend_unavailable');
+		assert.equal(error.outcomeUnknown, false);
+		assert.equal(error.diagnostics.operation, 'prepareAttachmentRead');
+		return true;
+	});
+
+	t.mock.method(globalThis, 'fetch', async () => new Response('internal failure', { status: 500 }));
+	await assert.rejects(joplin.readAttachment(firstResourceId), error => {
+		assert.equal(error.code, 'backend_request_failed');
+		assert.equal(error.outcomeUnknown, false);
+		assert.equal(error.diagnostics.status, 500);
+		assert.equal(error.diagnostics.operation, 'prepareAttachmentRead');
+		return true;
+	});
+
+	t.mock.method(globalThis, 'fetch', async () => new Response('missing headless action', { status: 404 }));
+	let logged;
+	const originalError = console.error;
+	await assert.rejects(service.readAttachment(firstResourceId), error => {
+		assert.equal(error.code, 'backend_request_failed');
+		assert.equal(error.outcomeUnknown, false);
+		assert.equal(error.cause.code, 'not_found');
+		assert.equal(error.diagnostics.status, 404);
+		assert.equal(error.diagnostics.operation, 'prepareAttachmentRead');
+		console.error = value => { logged = value; };
+		try { assert.equal(logOperationError(error, { tool: 'read_attachment', operation: 'readAttachment' }), true); }
+		finally { console.error = originalError; }
+		assert.match(logged, /"status":404/);
+		assert.match(logged, /"operation":"prepareAttachmentRead"/);
+		return true;
+	});
 });
 
 test('readAttachment refuses an encrypted result from native preparation before fetching file bytes', async () => {

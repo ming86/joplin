@@ -56,7 +56,11 @@ function attachmentResult(data) {
 		if (!Object.hasOwn(data, key)) continue;
 		requireValue(data[key] === null || typeof data[key] === 'string', 'invalid_backend_response');
 	}
-	for (const key of ['size', 'created_time', 'updated_time']) {
+	if (Object.hasOwn(data, 'size')) {
+		// Joplin defaults resources.size to -1 until autoSetFileSizes backfills legacy or freshly decrypted rows.
+		requireValue(Number.isSafeInteger(data.size) && data.size >= -1, 'invalid_backend_response');
+	}
+	for (const key of ['created_time', 'updated_time']) {
 		if (!Object.hasOwn(data, key)) continue;
 		requireValue(Number.isSafeInteger(data[key]) && data[key] >= 0, 'invalid_backend_response');
 	}
@@ -68,7 +72,7 @@ function attachmentResult(data) {
 	const result = Object.fromEntries([
 		'id', 'title', 'mime', 'file_extension', 'size', 'created_time', 'updated_time',
 		'encryption_applied', 'encryption_blob_encrypted', 'is_locked',
-	].filter(key => Object.hasOwn(data, key)).map(key => [key, data[key]]));
+	].filter(key => Object.hasOwn(data, key) && !(key === 'size' && data.size === -1)).map(key => [key, data[key]]));
 	result.filename = displayFilename(data);
 	return result;
 }
@@ -221,7 +225,7 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 		}
 		try {
 			const result = attachmentResult(data);
-			requireValue(attachmentFields.split(',').every(key => Object.hasOwn(result, key)), 'invalid_backend_response');
+			requireValue(attachmentFields.split(',').every(key => Object.hasOwn(data, key)), 'invalid_backend_response');
 			if (expectedId !== undefined) requireValue(result.id === expectedId, 'invalid_backend_response');
 			return result;
 		} catch (error) {
@@ -256,10 +260,25 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 	async function prepareAttachmentRead(resourceId, signal) {
 		const id = identifier(resourceId);
 		const startedAt = Date.now();
-		const data = await request('services/headless', {}, 'POST', { action: 'prepareAttachmentRead', id }, signal, {
-			writeOperation: false,
-			timeoutMs: preparationTimeoutMs,
-		});
+		let data;
+		try {
+			data = await request('services/headless', {}, 'POST', { action: 'prepareAttachmentRead', id }, signal, {
+				writeOperation: false,
+				timeoutMs: preparationTimeoutMs,
+			});
+		} catch (error) {
+			// Missing attachments return HTTP 200 with an error envelope; 404 here signals core/adapter version skew.
+			if (error instanceof ServiceError && error.code === 'not_found') {
+				throw new ServiceError('backend_request_failed', false, undefined, {
+					cause: error,
+					diagnostics: error.diagnostics ?? requestDiagnostics({
+						method: 'POST', path: 'services/headless', operation: 'prepareAttachmentRead',
+						elapsedMs: Date.now() - startedAt, status: 404, stage: 'http_response', timeoutMs: preparationTimeoutMs,
+					}),
+				});
+			}
+			throw error;
+		}
 		try {
 			if (data && typeof data === 'object' && !Array.isArray(data) && Object.hasOwn(data, 'error')) {
 				const failure = data.error;
@@ -271,7 +290,7 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 				throw new ServiceError('invalid_backend_response');
 			}
 			const result = attachmentResult(data);
-			requireValue(attachmentFields.split(',').every(key => Object.hasOwn(result, key)), 'invalid_backend_response');
+			requireValue(attachmentFields.split(',').every(key => Object.hasOwn(data, key)), 'invalid_backend_response');
 			requireValue(result.id === id, 'invalid_backend_response');
 			if (!attachmentBytesReadable(result)) throw new ServiceError('attachment_unavailable');
 			return result;
