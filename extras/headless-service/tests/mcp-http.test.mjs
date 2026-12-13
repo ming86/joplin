@@ -62,9 +62,9 @@ test('HTTP MCP initializes without a version header and serves account-bound rea
 	assert.ok(list.json.result.tools.every(tool => tool.annotations.readOnlyHint));
 	const read = await exchange(server, call(3, 'read_note', { id: noteId }));
 	assert.equal(read.status, 200);
-	assert.equal(read.json.result.structuredContent.accountEmail, 'alice@example.test');
+	assert.equal(Object.hasOwn(read.json.result.structuredContent, 'accountEmail'), false);
 	assert.equal(read.json.result.structuredContent.body, 'alice');
-	const denied = await exchange(server, call(4, 'create_note', { parentId: folderId, title: 'x' }));
+	const denied = await exchange(server, call(4, 'create_note', { notebook_id: folderId, title: 'x' }));
 	assert.equal(denied.json.error.code, -32602);
 });
 
@@ -230,7 +230,7 @@ test('HTTP client disconnection leaves dispatched write work running', { timeout
 		entered.resolve();
 		await release.promise;
 		completed.resolve();
-		return { ...note, title: input.title, notebook_id: input.notebook_id ?? input.parentId, body: input.body ?? '', updated_time: 101, revision_id: '2'.repeat(32) };
+		return { ...note, title: input.title, notebook_id: input.notebook_id, body: input.body ?? '', updated_time: 101, revision_id: '2'.repeat(32) };
 	};
 	const server = await start(t, b, { allowWrites: true });
 	t.after(() => release.resolve());
@@ -238,7 +238,7 @@ test('HTTP client disconnection leaves dispatched write work running', { timeout
 	const requestError = deferred();
 	let expectedDisconnect = false;
 	req.once('error', error => { if (!expectedDisconnect) requestError.reject(error); });
-	req.end(JSON.stringify(call(1, 'create_note', { parentId: folderId, title: 'saved after disconnect' })));
+	req.end(JSON.stringify(call(1, 'create_note', { notebook_id: folderId, title: 'saved after disconnect' })));
 	await Promise.race([entered.promise, requestError.promise]);
 	const disconnected = new Promise(resolve => req.once('close', resolve));
 	expectedDisconnect = true;

@@ -265,6 +265,15 @@ test('native cursor queue is durable across interruption; quota pause persists a
 	await f.engine.close();const reopened=await openSemanticStore(f.args);t.after(()=>reopened.close());assert.equal((await reopened.info()).runtime.retry_after,info.runtime.retry_after);
 	await reopened.enqueue(['c'.repeat(32)],'100');assert.equal((await reopened.info()).event_cursor,'100');assert.equal((await reopened.state('c'.repeat(32))).state,'pending');
 });
+test('native hybrid keyword fallback preserves notebook scope during provider failure',native,async t=>{
+	const f=await fixture(t);const other='c'.repeat(32),otherNotebook='d'.repeat(32);
+	f.notes.set(other,{...note,id:other,parent_id:otherNotebook,title:'cats outside scope',body:'cat'});
+	await f.engine.runOnce();
+	f.setTransport(async()=>{throw new ServiceError('embedding_provider_unavailable');});
+	const result=await f.engine.search({query:'cat',mode:'hybrid',notebookId:folderId});
+	assert.equal(result.executedMode,'keyword');
+	assert.deepEqual(result.items.map(item=>item.id),[noteId]);
+});
 test('native source validation suppresses stale excerpts even before the next event poll',native,async t=>{
 	const f=await fixture(t);await f.engine.runOnce();f.notes.get(noteId).body='changed immediately';
 	assert.equal((await f.engine.search({query:'feline'})).items.length,0);assert.equal((await f.store.state(noteId)).state,'pending');

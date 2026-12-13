@@ -84,7 +84,7 @@ test('Trash MCP tools use compact inputs, document restore behavior, and honor w
 
 	for (const name of ['list_trash', 'restore_note', 'restore_notebook']) {
 		assert.ok(trashOutputSchemas[name]);
-		assert.ok(trashOutputSchemas[name].required.includes('accountEmail'));
+		assert.ok(!Object.hasOwn(trashOutputSchemas[name].properties, 'accountEmail'));
 		assert.ok(!Object.hasOwn(trashOutputSchemas[name].properties, 'accountId'));
 	}
 });

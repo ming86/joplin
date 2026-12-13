@@ -48,22 +48,17 @@ function buildInstructions({ allowWrites, allowAttachmentWrites, semanticEnabled
 	];
 	if (allowWrites) {
 		parts.push(
-			'Edits: pass revision_id from read_note, grep_notes, create_note, or update_note as update_note.base_revision_id; reread on note_conflict. End non-empty notes with a trailing newline.',
+			'For update_note, pass revision_id from read_note, grep_notes, create_note, or update_note as base_revision_id. Reread on note_conflict.',
 		);
 		if (!allowAttachmentWrites) parts.push('Attachment writes are disabled.');
 	} else {
-		parts.push('Read-only session; write tools are disabled.');
+		parts.push('Read-only session.');
 	}
-	if (semanticEnabled === true) {
-		parts.push('Search: search_notes (note-level keyword/hybrid), semantic_search_notes (semantic chunks), grep_notes (exact/regex body lines).');
-	} else if (semanticEnabled === false) {
-		parts.push('Search: search_notes (note-level keyword), grep_notes (exact/regex body lines); semantic search is disabled.');
+	if (semanticEnabled === false) {
+		parts.push('Use search_notes (note-level keyword) or grep_notes (exact/regex body lines) when semantic search is disabled.');
 	} else {
-		parts.push('Search: search_notes (note-level keyword/hybrid), semantic_search_notes (semantic chunks when enabled), grep_notes (exact/regex body lines).');
+		parts.push('Use search_notes (note-level keyword/hybrid), semantic_search_notes (semantic chunks), or grep_notes (exact/regex body lines).');
 	}
-	parts.push(
-		'Units: offsets and body_length are UTF-16 code units; body_size_bytes and body_sha256 are UTF-8; timestamps and todo_due are Unix epoch ms (0 = none).',
-	);
 	return parts.join(' ');
 }
 /** Whether a value is a JSON object rather than an array or null. */
@@ -110,7 +105,7 @@ export function createMcpSession(service, { allowWrites = false, allowAttachment
 		|| typeof noteFileResources.read !== 'function' || typeof noteFileResources.list !== 'function'
 		|| typeof noteFileResources.close !== 'function') throw new Error('invalid_note_file_resources');
 	const instructions = buildInstructions({ allowWrites, allowAttachmentWrites, semanticEnabled });
-	const tools = createTools(service, { allowWrites, allowAttachmentWrites, noteFileResources, payloadCapacity });
+	const tools = createTools(service, { allowWrites, allowAttachmentWrites, semanticEnabled, noteFileResources, payloadCapacity });
 	// Each active call retains its wire version and cancellation state until its work settles.
 	const active = new Map();
 	// Modern requests do not read or change this legacy handshake state, except that close applies to both eras.

@@ -42,7 +42,7 @@ test('grep_notes publishes documented search and pagination inputs and read-only
 	});
 	assert.match(definition.description, /note bodies/);
 	assert.match(definition.description, /unioned/);
-	assert.match(definition.description, /revision_id usable with update_note/);
+	assert.doesNotMatch(definition.description, /update_note/);
 });
 
 test('grep service rejects more than 100 lines of context on either side', async () => {
@@ -90,10 +90,10 @@ test('grep_notes preserves the service invalid_grep_pattern error', async () => 
 	await assert.rejects(run({ pattern: '[' }), error => error.code === 'invalid_grep_pattern');
 });
 
-test('grep_notes output schema exposes email attribution and exact line and revision metadata', () => {
+test('grep_notes output schema exposes exact line and revision metadata', () => {
 	const schema = grepOutputSchemas.grep_notes;
-	assert.deepEqual(schema.required, ['accountEmail', 'items', 'page', 'limit', 'hasMore']);
-	assert.deepEqual(schema.properties.accountEmail.type, ['string', 'null']);
+	assert.deepEqual(schema.required, ['items', 'page', 'limit', 'hasMore']);
+	assert.equal(Object.hasOwn(schema.properties, 'accountEmail'), false);
 	assert.equal(Object.hasOwn(schema.properties, 'accountId'), false);
 	const match = schema.properties.items.items;
 	assert.deepEqual(Object.keys(match.properties), [
@@ -110,18 +110,16 @@ test('grep_notes output schema exposes email attribution and exact line and revi
 	assert.equal(schema.additionalProperties, false);
 });
 
-test('createTools presents grep account identity only as accountEmail and publishes a matching result schema', async () => {
+test('createTools omits grep account identity and publishes a matching result schema', async () => {
 	const privateAccountId = 'local-personal-account-id';
-	const accountEmail = 'reader@example.test';
 	let receivedInput;
 	const service = {
-		async status() { return { accountId: privateAccountId, accountEmail }; },
 		async grepNotes(input) {
 			receivedInput = input;
 			return {
 				accountId: privateAccountId,
 				items: [{
-					note_id: noteId, title: 'Example', notebook_id: notebookId, revision_id: revisionId,
+					note_id: noteId, title: 'Example', notebook_id: null, revision_id: revisionId, accountId: privateAccountId,
 					line_number: 2, text: 'alpha 🔧', truncated: false, line_length: 8,
 					context_before: [{ line_number: 1, text: 'before', truncated: false, line_length: 6 }],
 					context_after: [],
@@ -134,6 +132,7 @@ test('createTools presents grep account identity only as accountEmail and publis
 	const catalog = tools.list();
 	const definition = catalog.find(tool => tool.name === 'grep_notes');
 	assert.ok(definition);
+	assert.match(definition.description, /revision_id usable with update_note/);
 	assert.equal(catalog.some(tool => tool.name === 'line_edits'), false);
 	assert.ok(catalog.find(tool => tool.name === 'read_note').inputSchema.properties.start_line);
 	assert.ok(catalog.find(tool => tool.name === 'read_note').inputSchema.properties.end_line);
@@ -148,7 +147,8 @@ test('createTools presents grep account identity only as accountEmail and publis
 		context_before: 0, context_after: 0, max_line_chars: undefined, page: 1, limit: 20,
 	});
 	const value = result.structuredContent;
-	assert.equal(value.accountEmail, accountEmail);
+	assert.equal(Object.hasOwn(value, 'accountEmail'), false);
+	assert.equal(value.items[0].notebook_id, null);
 	assert.equal(Object.hasOwn(value, 'accountId'), false);
 	assert.equal(Object.hasOwn(value.items[0], 'accountId'), false);
 	assert.equal(JSON.stringify(value).includes(privateAccountId), false);

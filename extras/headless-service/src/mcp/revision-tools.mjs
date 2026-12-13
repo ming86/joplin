@@ -1,38 +1,18 @@
-import { createHash } from 'node:crypto';
 import { ServiceError } from '../errors.mjs';
 import { embeddedResourcesResult } from './attachment-tools.mjs';
+import { bodyMetadata, inputObject as object, id, readAnnotations, sliceUtf16 } from './primitives.mjs';
 import { bodyTotalLineCount } from './body-line-count.mjs';
 
-/** MCP schema for native 32-character Joplin IDs. */
-const id = { type: 'string', pattern: '^[a-f0-9]{32}$' };
-/** MCP schema for single-note revision pagination. */
-const page = { type: 'integer', minimum: 1, maximum: 1000000, default: 1 };
-/** Existing single-note history page-size limit. */
-const limit = { type: 'integer', minimum: 1, maximum: 100, default: 20 };
 /** Safe positive-integer pagination ceiling for combined history pages (page * limit + 1 <= MAX_SAFE_INTEGER). */
 const combinedPagination = { type: 'integer', minimum: 1, maximum: 10_000_000 };
 /** Signed safe-integer Unix-millisecond bounds for native revision timestamps. */
 const revisionTimestamp = { type: 'integer', minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER };
-/** Build closed tool inputs so callers cannot add unrecognized selectors. */
-const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-/** MCP annotations for read-only history operations. */
-const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 /** Fields that only describe an inline body slice and do not belong in metadata or file output. */
-const sliceFields = ['body_offset', 'body_returned_chars', 'has_more', 'offset', 'nextOffset', 'totalLength', 'offsetUnit'];
-
-/** Measure historical body text using the exposed UTF-16 and exact UTF-8 conventions. */
-function bodyMetadata(text) {
-	return {
-		body_length: text.length,
-		body_size_bytes: Buffer.byteLength(text, 'utf8'),
-		body_sha256: createHash('sha256').update(text, 'utf8').digest('hex'),
-		body_total_line_count: bodyTotalLineCount(text),
-	};
-}
+const sliceFields = ['body_offset', 'body_returned_chars', 'has_more', 'next_offset'];
 
 /** Register read-only MCP tools for native Joplin note revisions. */
-export function registerRevisionTools(add, service, { getFileResources } = {}) {
-	const revisionListDescription = 'List native note revisions across the account or selected note_ids/notebook_ids (unioned; includes deleted notes; use list_note_revisions for one note). captured_time is native item_updated_time.';
+export function registerRevisionTools(add, service, { getFileResources, allowWrites = false } = {}) {
+	const revisionListDescription = 'List native note revisions across the account or selected note_ids/notebook_ids (unioned; includes deleted notes; pass note_ids: [id] for one note). captured_time is native item_updated_time.';
 	const listRevisionsSchema = object({
 		note_ids: { type: 'array', items: { ...id }, description: 'Filter by note ids (includes deleted).' },
 		notebook_ids: { type: 'array', items: { ...id }, description: 'Filter by current notebook ids.' },
@@ -52,20 +32,9 @@ export function registerRevisionTools(add, service, { getFileResources } = {}) {
 		limit: args.limit ?? 20,
 	}, signal), readAnnotations);
 
-	add('list_note_revisions',
-		'List revision history for one note, newest first (works after deletion). Use list_revisions for cross-note or time-range queries.',
-		object({
-			note_id: { ...id, description: 'Note id.' },
-			page: { ...page, description: 'Page number.' },
-			limit: { ...limit, description: 'Max revisions per page.' },
-		}, ['note_id']),
-		(args, signal) => service.listNoteRevisions({ note_id: args.note_id, page: args.page, limit: args.limit ?? 20 }, signal),
-		readAnnotations,
-	);
-
 	const readSchema = object({
 		note_id: { ...id, description: 'Note id (works after deletion).' },
-		revision_id: { ...id, description: 'Revision id from list_revisions or list_note_revisions.' },
+		revision_id: { ...id, description: 'Revision id from list_revisions.' },
 		output: {
 			type: 'string', enum: ['inline', 'file', 'metadata'], default: 'inline',
 			description: 'inline (body), metadata (size/hash), or file (export). Non-inline rejects offset/max_chars.',
@@ -73,8 +42,9 @@ export function registerRevisionTools(add, service, { getFileResources } = {}) {
 		offset: { type: 'integer', default: 0, minimum: 0, description: 'UTF-16 start offset.' },
 		max_chars: { type: 'integer', minimum: 0, description: 'Max UTF-16 code units (0 returns remainder).' },
 	}, ['note_id', 'revision_id']);
+	const readRevisionDescription = `Read one immutable note revision (works after deletion). Use output=metadata for size/hash or output=file for large revisions.${allowWrites ? ' Read-only snapshot; call read_note on the live note for update_note.base_revision_id.' : ''}`;
 	add('read_note_revision',
-		'Read one immutable note revision (works after deletion). Use output=metadata for size/hash or output=file for large revisions.',
+		readRevisionDescription,
 		readSchema,
 		async (args, signal, context = {}) => {
 			const output = args.output ?? 'inline';
@@ -101,15 +71,8 @@ export function registerRevisionTools(add, service, { getFileResources } = {}) {
 				return embeddedResourcesResult({ ...metadata, body_total_line_count: bodyTotalLineCount(text), file }, [resource]);
 			}
 
-			// Preserve the established UTF-16 chunking behavior for inline responses.
-			let offset = Math.min(args.offset ?? 0, text.length);
-			if (offset > 0 && /[\uDC00-\uDFFF]/.test(text[offset] ?? '')) offset--;
-			const requestedLength = args.max_chars;
-			let end = requestedLength === undefined || requestedLength === 0
-				? text.length
-				: Math.min(offset + requestedLength, text.length);
-			if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1] ?? '')) end++;
-			const body = text.slice(offset, end);
+			// Keep continuation offsets aligned with complete UTF-16 surrogate pairs.
+			const { body, offset, end } = sliceUtf16(text, args.offset ?? 0, args.max_chars);
 			const hasMore = end < text.length;
 			return {
 				...revision,
@@ -119,10 +82,7 @@ export function registerRevisionTools(add, service, { getFileResources } = {}) {
 				body_offset: offset,
 				body_returned_chars: body.length,
 				has_more: hasMore,
-				offset,
-				nextOffset: hasMore ? end : null,
-				totalLength: text.length,
-				offsetUnit: 'utf16-code-unit',
+				next_offset: hasMore ? end : null,
 			};
 		},
 		readAnnotations,

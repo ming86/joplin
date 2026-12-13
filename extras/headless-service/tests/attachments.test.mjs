@@ -213,7 +213,7 @@ test('read_attachment passes the response owner through the service to the binar
 	});
 	const tools = makeTools(service);
 	const result = await tools.get('read_attachment').run({ id: resourceId }, undefined, { responsePayload });
-	assert.equal(result.content[1].resource.blob, 'AAECAw==');
+	assert.deepEqual(result.content[1], { type: 'image', data: 'AAECAw==', mimeType: 'image/png' });
 	assert.equal(capacity.usedBytes, 8);
 	responsePayload.release();
 	assert.equal(capacity.usedBytes, 0);

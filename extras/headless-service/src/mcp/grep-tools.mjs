@@ -1,18 +1,11 @@
-/** MCP schema for native 32-character Joplin identifiers. */
-const id = { type: 'string', pattern: '^[a-f0-9]{32}$' };
-/** MCP schema for the service's supported page-number range. */
-const page = { type: 'integer', minimum: 1, maximum: 1000000, default: 1 };
-/** MCP schema for the existing tool page-size range. */
-const limit = { type: 'integer', minimum: 1, maximum: 100, default: 20 };
-/** Build a closed input object so callers cannot add backend selectors. */
-const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-/** MCP annotations for read-only note search. */
-const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+import { inputObject as object, id, limit, page, readAnnotations } from './primitives.mjs';
 
 /** Register the line-oriented search tool for the exact current note bodies. */
-export function registerGrepTools(add, service) {
+export function registerGrepTools(add, service, { allowWrites = false, semanticEnabled = true } = {}) {
+	const semanticHint = semanticEnabled ? ' or semantic_search_notes for semantic chunks' : '';
+	const revisionHint = allowWrites ? ' Returns revision_id usable with update_note.' : '';
 	add('grep_notes',
-		'Exact literal or per-line regex search in note bodies (use search_notes for keyword/filter queries or semantic_search_notes for semantic chunks). Optional note_ids and notebook_ids are unioned (unavailable explicit ids fail). Regex has a 30s budget. Returns revision_id usable with update_note.',
+		`Exact literal or per-line regex search in note bodies (use search_notes for keyword/filter queries${semanticHint}). Optional note_ids and notebook_ids are unioned (unavailable explicit ids fail). Regex has a 30s budget.${revisionHint}`,
 		object({
 			pattern: { type: 'string', minLength: 1, maxLength: 1024, description: 'Literal or per-line regex pattern.' },
 			mode: { type: 'string', enum: ['literal', 'regex'], default: 'literal', description: 'Match mode.' },

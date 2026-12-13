@@ -39,7 +39,7 @@ test('file output preserves unavailable sides and returns metadata without empty
 		async readConflict() {
 			return {
 				accountId: 'alice',
-				conflict: { id: conflictId, status: 'missing' },
+				conflict: { id: conflictId, status: 'trashed' },
 				original: { id: null, status: 'unlinked' },
 			};
 		},
@@ -51,7 +51,7 @@ test('file output preserves unavailable sides and returns metadata without empty
 	const result = await readConflict.run({ id: conflictId, output: 'file' });
 	assert.deepEqual(result.structuredContent, {
 		accountId: 'alice',
-		conflict: { id: conflictId, status: 'missing' },
+		conflict: { id: conflictId, status: 'trashed' },
 		original: { id: null, status: 'unlinked' },
 	});
 	assert.equal(result.content.length, 1);
@@ -90,7 +90,7 @@ test('metadata and file outputs preserve exact captured bodies without fabricati
 	assert.equal(metadata.original.note.body_sha256, createHash('sha256').update(originalBody, 'utf8').digest('hex'));
 	assert.equal(metadata.original.note.body_total_line_count, 3);
 	assert.equal(metadata.conflict.note.body_offset, undefined);
-	assert.equal(metadata.original.note.nextOffset, undefined);
+	assert.equal(metadata.original.note.next_offset, undefined);
 	assert.equal(metadata.conflict.note.revision_id, undefined);
 	assert.equal(metadata.original.note.revision_id, undefined);
 	assert.equal(metadata.conflict.note.title, 'Conflict copy');
@@ -107,7 +107,7 @@ test('metadata and file outputs preserve exact captured bodies without fabricati
 		assert.equal(side.note.body, undefined);
 		assert.equal(side.note.body_total_line_count, totalLines);
 		assert.equal(side.note.body_offset, undefined);
-		assert.equal(side.note.nextOffset, undefined);
+		assert.equal(side.note.next_offset, undefined);
 		assert.equal(side.note.revision_id, undefined);
 		assert.equal(side.note.file.filename, `${sideName}-${side.id}.${extension}`);
 		assert.equal(side.note.file.mime_type, mimeType);
@@ -155,7 +155,6 @@ test('read_conflict description advertises metadata and file output modes', () =
 test('file resource results retain the createTools account projection', async () => {
 	const store = createNoteFileResources();
 	const tools = createTools({
-		async status() { return { accountEmail: 'alice@example.com' }; },
 		async readConflict() {
 			return {
 				accountId: 'alice',
@@ -168,7 +167,7 @@ test('file resource results retain the createTools account projection', async ()
 	const result = await tools.call('read_conflict', { id: conflictId, output: 'file' });
 	assert.equal(result.isError, false);
 	assert.equal(result.structuredContent.accountId, undefined);
-	assert.equal(result.structuredContent.accountEmail, 'alice@example.com');
+	assert.equal(Object.hasOwn(result.structuredContent, 'accountEmail'), false);
 	assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
 	assert.equal(result.content.filter(block => block.type === 'resource').length, 1);
 	store.close();

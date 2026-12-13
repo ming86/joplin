@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { ServiceError } from '../errors.mjs';
 import { logOperationError } from '../diagnostics.mjs';
 import { registerRevisionTools } from './revision-tools.mjs';
@@ -14,43 +13,17 @@ import { createPayloadCapacity } from '../payload-capacity.mjs';
 import { bodyLines } from '../body-lines.mjs';
 import { noteOutline, resolveNoteSection } from '../note-outline.mjs';
 import { bodyTotalLineCount } from './body-line-count.mjs';
+import {
+	id, nullableId, page, limit, inputObject as object,
+	readAnnotations, createAnnotations, openWorldCreateAnnotations, openWorldUpdateAnnotations,
+	idempotentWriteAnnotations, deleteAnnotations, bodyMetadata, normalizeRootParent,
+	adjustUtf16End, adjustUtf16Start, lowercaseIndexToUtf16Offset, sliceUtf16, utf16Prefix,
+} from './primitives.mjs';
 import { getToolOutputSchema } from './output-schemas.mjs';
 import { createAccountResultPresenter } from './account-identity.mjs';
 
-const id = { type: 'string', pattern: '^[a-f0-9]{32}$' };
-const page = { type: 'integer', minimum: 1, maximum: 1000000, default: 1 };
-const limit = { type: 'integer', minimum: 1, maximum: 100, default: 20 };
 const title = { type: 'string' };
 const body = { type: 'string' };
-/** Build a closed object schema so callers cannot smuggle extra selectors. */
-const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-
-/** Strip descriptions when cloning root properties into anyOf branches to avoid repeating prose. */
-function bareProperties(properties) {
-	return Object.fromEntries(Object.entries(properties).map(([key, prop]) => {
-		if (!prop || typeof prop !== 'object' || !Object.hasOwn(prop, 'description')) return [key, prop];
-		const { description: _description, ...rest } = prop;
-		return [key, rest];
-	}));
-}
-
-/** Complete shorthand required-only anyOf branches for clients that inspect branches independently. */
-function completeRequiredOnlyAnyOfBranches(schema) {
-	if (schema.type !== 'object' || !schema.properties || !Array.isArray(schema.anyOf)) return schema;
-	const branchProperties = bareProperties(schema.properties);
-	return {
-		...schema,
-		anyOf: schema.anyOf.map(branch => {
-			if (Object.keys(branch).length !== 1 || !Array.isArray(branch.required)) return branch;
-			return {
-				type: schema.type,
-				properties: branchProperties,
-				required: [...new Set([...(schema.required ?? []), ...branch.required])],
-				additionalProperties: schema.additionalProperties,
-			};
-		}),
-	};
-}
 
 /** Human-readable titles for every tool in the fixed MCP catalog. */
 const toolTitles = Object.freeze({
@@ -62,14 +35,12 @@ const toolTitles = Object.freeze({
 	semantic_search_notes: 'Semantic Search Notes',
 	grep_notes: 'Grep Notes',
 	read_note: 'Read Note',
-	get_note: 'Get Note (Deprecated)',
 	create_note: 'Create Note',
 	update_note: 'Update Note',
 	delete_note: 'Delete Note',
 	create_notebook: 'Create Notebook',
 	manage_tags: 'Manage Tags',
 	list_revisions: 'List Revisions',
-	list_note_revisions: 'List Note Revisions',
 	read_note_revision: 'Read Note Revision',
 	compare_note_revisions: 'Compare Note Revisions',
 	list_conflicts: 'List Conflicts',
@@ -88,12 +59,6 @@ const toolTitles = Object.freeze({
 	update_attachment: 'Update Attachment',
 });
 
-const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-const createAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
-const openWorldCreateAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
-const openWorldUpdateAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
-const idempotentWriteAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-const deleteAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
 /** Fixed safe detail for native revision and note-file errors; backend arbitrary messages are never returned. */
 const revisionErrorMessages = new Map([
@@ -108,7 +73,7 @@ const revisionErrorMessages = new Map([
 	['note_navigation_unsupported', 'Outline and section navigation require a Markdown note.'],
 	['note_section_not_found', 'The requested section was not found. Read a fresh outline and select a returned path or exact heading.'],
 	['note_section_ambiguous', 'The heading identifies more than one section. Read a fresh outline and select its positional path.'],
-	['note_slice_conflict', 'Line selectors cannot be combined with offset, max_chars or length.'],
+	['note_slice_conflict', 'Line selectors cannot be combined with offset or max_chars.'],
 	['invalid_note_line_range', 'end_line must be greater than or equal to start_line.'],
 	['note_file_body_conflict', 'body_file cannot be combined with other body fields.'],
 	['revision_invalid_request', 'The revision request is invalid.'],
@@ -129,7 +94,7 @@ const revisionErrorMessages = new Map([
 	['note_patch_not_found', 'A body_patch source sequence was not found. Read the current source and correct the patch.'],
 	['note_patch_ambiguous', 'A body_patch source sequence is not unique. Add unchanged context to identify one occurrence.'],
 	['note_patch_order', 'body_patch hunks overlap or are out of source order. Combine hunks that share context or reorder them.'],
-	['note_patch_body_conflict', 'body_patch cannot be combined with body_file, body or replace_text. Choose one body-edit mode.'],
+	['note_body_mode_conflict', 'Choose one body-edit mode: body, body_file, body_patch, or replace_text.'],
 	['validation_error', 'The request did not pass validation.'],
 ]);
 /** Fixed safe detail for device-local conflict inspection errors. */
@@ -162,16 +127,17 @@ const generalErrorMessages = new Map([
 	['invalid_attachment_input', 'The attachment request is invalid.'],
 	['unsupported_attachment_property', 'The attachment update contains an unsupported property.'],
 	['empty_attachment_update', 'The attachment update does not contain any changes.'],
+	['attachment_update_required', 'The attachment update does not contain any changes.'],
 	['attachment_unavailable', 'The attachment is not available.'],
 	['attachment_file_unavailable', 'The attachment file bytes are not available locally.'],
 	['attachment_content_conflict', 'content_base64 and content_file cannot be combined.'],
 	['attachment_content_required', 'Supply either content_base64 or content_file.'],
 	['invalid_attachment_reference_input', 'The attachment reference request is invalid.'],
 	['invalid_query', 'The search query must not be blank.'],
-	['invalid_search_mode', 'Search mode must be keyword, semantic, or hybrid.'],
-	['notebook_filter_requires_semantic_engine', 'notebookId filtering in search_notes requires an available semantic engine.'],
-	['semantic_query_syntax_not_supported', 'Semantic and hybrid search require plain text without Joplin filter syntax.'],
-	['semantic_pagination_not_supported', 'Semantic and hybrid search support page 1 only.'],
+	['invalid_search_mode', 'Search mode must be keyword or hybrid.'],
+	['notebook_filter_requires_semantic_engine', 'notebook_id in search_notes requires mode="hybrid" with an available semantic engine (for keyword mode, use notebook:"Name" in query).'],
+	['semantic_query_syntax_not_supported', 'Hybrid search requires plain text without Joplin filter syntax.'],
+	['semantic_pagination_not_supported', 'Hybrid search supports page 1 only.'],
 	['semantic_scope_conflict', 'notebook_id and tag_id are mutually exclusive.'],
 	['semantic_unavailable', 'Semantic search is not enabled or available on this server.'],
 	['invalid_relevance', 'Relevance must be strict, normal, or loose.'],
@@ -188,10 +154,12 @@ const generalErrorMessages = new Map([
 	['tag_change_required', 'Supply at least one tag to add or remove.'],
 	['operation_not_permitted', 'This operation is not permitted for the configured account.'],
 	['request_cancelled', 'The request was cancelled.'],
+	['invalid_pagination', 'The pagination request is invalid.'],
+	['write_outcome_unknown', 'The write outcome is unknown. Inspect the affected note or list before retrying.'],
 ]);
 const revisionToolNames = new Set([
-	'read_note', 'get_note', 'update_note',
-	'list_revisions', 'list_note_revisions', 'read_note_revision', 'compare_note_revisions',
+	'read_note', 'update_note',
+	'list_revisions', 'read_note_revision', 'compare_note_revisions',
 ]);
 const conflictToolNames = new Set(['list_conflicts', 'read_conflict']);
 const grepToolNames = new Set(['grep_notes']);
@@ -234,6 +202,7 @@ function validateArguments(schema, args, path = '') {
 		if (!Object.hasOwn(args, key)) return `Missing required argument '${path ? `${path}.${key}` : key}'.`;
 	}
 	if (schema.minProperties !== undefined && Object.keys(args).length < schema.minProperties) {
+		if (!path) return 'Provide at least one change field in addition to required identifiers.';
 		return `At least ${schema.minProperties} properties are required${path ? ` on '${path}'` : ''}.`;
 	}
 	for (const [key, value] of Object.entries(args)) {
@@ -261,6 +230,22 @@ function validateArguments(schema, args, path = '') {
 
 /** Validate one value against a catalog property schema; returns null when valid or a diagnostic message. */
 function validateValue(rule, value, fieldPath) {
+	if (Array.isArray(rule.type)) {
+		if (value === null && rule.type.includes('null')) return null;
+		const acceptedType = rule.type.find(type => {
+			if (type === 'null') return false;
+			if (type === 'integer') return Number.isSafeInteger(value);
+			if (type === 'number') return typeof value === 'number' && Number.isFinite(value);
+			if (type === 'array') return Array.isArray(value);
+			if (type === 'object') return value !== null && typeof value === 'object' && !Array.isArray(value);
+			return typeof value === type;
+		});
+		if (!acceptedType) {
+			return `Invalid argument '${fieldPath}': must be ${rule.type.filter(type => type !== 'null').join(' or ')} or null.`;
+		}
+		return validateValue({ ...rule, type: acceptedType }, value, fieldPath);
+	}
+	if (rule.type === 'null') return value === null ? null : `Invalid argument '${fieldPath}': must be null.`;
 	if (rule.type === 'object') return validateArguments(rule, value, fieldPath);
 	if (rule.type === 'array') {
 		if (!Array.isArray(value)) return `Invalid argument '${fieldPath}': must be an array.`;
@@ -290,6 +275,9 @@ function validateValue(rule, value, fieldPath) {
 			}
 		}
 		if (rule.pattern && !new RegExp(rule.pattern).test(value)) {
+			if (rule.pattern === id.pattern) {
+				return `Invalid argument '${fieldPath}': must be a 32-character lowercase hex id.`;
+			}
 			return `Invalid argument '${fieldPath}': does not match required format.`;
 		}
 		if (rule.enum && !rule.enum.includes(value)) {
@@ -315,25 +303,36 @@ function validateValue(rule, value, fieldPath) {
 	return `Invalid argument '${fieldPath}'.`;
 }
 
-/** Return a bounded preview for the existing sidecar list and search fields. */
+/**
+ * Return a 320-code-unit preview and complete UTF-16 body length for a discovery row.
+ * @param {object} note Native note row whose body is replaced by a preview.
+ * @returns {object} Note metadata, preview, UTF-16 body length, and truncation state.
+ */
 function summary(note) {
-	const { body = '', ...metadata } = note;
-	return { ...metadata, preview: body.slice(0, 320), bodyTruncated: body.length > 320 };
+	const {
+		body = '',
+		encryption_applied: _encryptionApplied,
+		deleted_time: _deletedTime,
+		is_locked: _isLocked,
+		...metadata
+	} = note;
+	const preview = utf16Prefix(body, 320);
+	return { ...metadata, parent_id: normalizeRootParent(note.parent_id), preview: preview.text, body_length: body.length, bodyTruncated: preview.truncated };
 }
 
-/** Measure a note body using the UTF-16 and exact UTF-8 conventions exposed by read tools. */
-function bodyMetadata(text) {
-	return {
-		body_length: text.length,
-		body_size_bytes: Buffer.byteLength(text, 'utf8'),
-		body_sha256: createHash('sha256').update(text, 'utf8').digest('hex'),
-		body_total_line_count: bodyTotalLineCount(text),
-	};
-}
-
-/** Preserve native to-do timing and origin metadata, using Joplin's empty values when omitted. */
+/** Project the same native snapshot metadata in every read mode. */
 function nativeNoteMetadata(note) {
+	const { body, encryption_applied, deleted_time, is_locked, ...metadata } = note;
+	const todoCompletedTime = note.todo_completed ?? 0;
 	return {
+		...metadata,
+		parent_id: normalizeRootParent(note.parent_id),
+		notebook_id: normalizeRootParent(note.notebook_id ?? note.parent_id),
+		notebook_title: note.notebook_title ?? null,
+		tags: note.tags ?? [],
+		is_todo: note.is_todo === true || note.is_todo === 1,
+		todo_completed: Boolean(todoCompletedTime),
+		todo_completed_time: todoCompletedTime,
 		todo_due: note.todo_due ?? 0,
 		source_url: note.source_url ?? '',
 		source: note.source ?? '',
@@ -350,7 +349,13 @@ function queryKeywords(query) {
 		.filter(Boolean);
 }
 
-/** Locate a real keyword in source text before resolving its enclosing Markdown section. */
+/**
+ * Locate a positive keyword in the note body and return its most specific Markdown section.
+ * @param {object} note Search result note with optional body and markup language.
+ * @param {string} query Original search query used to select positive keywords.
+ * @param {boolean} keywordSource Whether this result came from keyword-matched source text.
+ * @returns {{section?: string, section_heading?: string}} Matching section metadata, or an empty object.
+ */
 function searchSection(note, query, keywordSource) {
 	if (!keywordSource || note.markup_language === 2) return {};
 	const text = note.body ?? '';
@@ -360,15 +365,7 @@ function searchSection(note, query, keywordSource) {
 		const match = lower.indexOf(keyword);
 		if (match < 0) continue;
 		// Lowercasing can expand a Unicode character; convert that index back to source coordinates.
-		let lowerOffset = 0;
-		let sourceOffset = 0;
-		for (const character of text) {
-			const lowerLength = character.toLowerCase().length;
-			if (lowerOffset + lowerLength > match) break;
-			lowerOffset += lowerLength;
-			sourceOffset += character.length;
-		}
-		anchor = sourceOffset;
+		anchor = lowercaseIndexToUtf16Offset(text, match);
 		break;
 	}
 	if (anchor < 0) return {};
@@ -377,7 +374,12 @@ function searchSection(note, query, keywordSource) {
 	return section ? { section: section.path, section_heading: section.heading } : {};
 }
 
-/** Center a 240-character excerpt near the first non-filter query keyword. */
+/**
+ * Center an excerpt near the first positive keyword without splitting a surrogate pair.
+ * @param {string} bodyText Note body to normalize and excerpt.
+ * @param {string} query Search query whose positive keyword anchors the excerpt.
+ * @returns {string} Whitespace-normalized excerpt with ellipses where content was omitted.
+ */
 function makeSnippet(bodyText, query) {
 	const snippetChars = 240;
 	const normalised = bodyText.replace(/\s+/g, ' ').trim();
@@ -389,28 +391,32 @@ function makeSnippet(bodyText, query) {
 	let anchor = -1;
 	for (const keyword of keywords) {
 		const match = lower.indexOf(keyword);
-		if (match >= 0) { anchor = match; break; }
+		if (match >= 0) {
+			anchor = lowercaseIndexToUtf16Offset(normalised, match);
+			break;
+		}
 	}
-	if (anchor < 0) return normalised.slice(0, snippetChars).trimEnd() + '…';
+	if (anchor < 0) return utf16Prefix(normalised, snippetChars).text.trimEnd() + '…';
 
-	const start = Math.max(0, anchor - Math.floor(snippetChars / 3));
-	const end = Math.min(normalised.length, start + snippetChars);
+	const start = adjustUtf16Start(normalised, Math.max(0, anchor - Math.floor(snippetChars / 3)));
+	const end = adjustUtf16End(normalised, Math.min(normalised.length, start + snippetChars));
 	const prefix = start > 0 ? '…' : '';
 	const suffix = end < normalised.length ? '…' : '';
 	return prefix + normalised.slice(start, end).trim() + suffix;
 }
 
 /**
- * Register the Desktop-compatible catalog with one shared active-payload allowance.
+ * Register the headless MCP catalog with one shared active-payload allowance.
  * Calls retain supplied request/response owners through transport cleanup; direct calls release their temporary owners on completion.
  * @param {object} service Account-scoped service that supplies the catalog operations.
  * @param {object} [options] Catalog construction options.
  * @param {boolean} [options.allowWrites=false] Enables MCP write tools.
  * @param {boolean} [options.allowAttachmentWrites=true] Keeps attachment mutation tools available when general writes are enabled.
+ * @param {boolean} [options.semanticEnabled=true] Publishes semantic and hybrid search when the semantic engine is available.
  */
-export function createTools(service, { allowWrites = false, allowAttachmentWrites = true, noteFileResources, readBodyFile = readNoteBodyFile, readFile = readBinaryFile, payloadCapacity = createPayloadCapacity() } = {}) {
-	if (typeof allowWrites !== 'boolean' || typeof allowAttachmentWrites !== 'boolean') throw new Error('invalid_mcp_write_flags');
-	const present = createAccountResultPresenter(service);
+export function createTools(service, { allowWrites = false, allowAttachmentWrites = true, semanticEnabled = true, noteFileResources, readBodyFile = readNoteBodyFile, readFile = readBinaryFile, payloadCapacity = createPayloadCapacity() } = {}) {
+	if (typeof allowWrites !== 'boolean' || typeof allowAttachmentWrites !== 'boolean' || typeof semanticEnabled !== 'boolean') throw new Error('invalid_mcp_write_flags');
+	const present = createAccountResultPresenter();
 	// Direct tool users allocate a snapshot store only when a file is requested.
 	let fileResources = noteFileResources;
 	/** Reuse the account/server export store, allocating lazily for direct catalog callers. */
@@ -423,16 +429,12 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 	function add(name, description, inputSchema, run, annotations = readAnnotations, metadata) {
 		const toolTitle = toolTitles[name];
 		if (!toolTitle) throw new Error(`Missing title for MCP tool: ${name}`);
-		// The host rewrites a file property at the root; that rewrite does not reach copies nested in completed anyOf branches.
-		const publishedInputSchema = Object.hasOwn(metadata ?? {}, 'openai/fileParams')
-			? inputSchema
-			: completeRequiredOnlyAnyOfBranches(inputSchema);
 		tools.set(name, {
 			definition: {
 				name,
 				title: toolTitle,
 				description,
-				inputSchema: publishedInputSchema,
+				inputSchema,
 				outputSchema: getToolOutputSchema(name),
 				annotations: { ...annotations },
 				...(metadata ? { _meta: metadata } : {}),
@@ -444,41 +446,70 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 	add('get_status', 'Return account identity, semantic index state, sync status, and decryption state.', object({}), (_args, signal) => service.status(signal));
 	add('list_notebooks', 'List notebooks with ids, titles, parent_id (null for root), and active note counts.', object({}), async (_args, signal) => {
 		const result = await service.listAllNotebooks(signal);
-		// This Desktop-compatible tool exposes the complete notebook list without sidecar pagination metadata.
-		return { notebooks: result.notebooks };
+		return { notebooks: result.notebooks.map(notebook => ({
+			...notebook,
+			parent_id: normalizeRootParent(notebook.parent_id),
+		})) };
 	});
 	add('list_tags', 'List all tags (including unused) with ids and titles.', object({}), (_args, signal) => service.listTags(signal));
-	add('list_notes', 'List notes ordered by id ascending with 320-char previews (filtered after paging). Use read_note for full content.', object({
-		notebookId: { ...id, description: 'Filter by notebook id.' },
+	add('list_notes', 'List notes by ascending id with 320-unit previews. Even empty pages can have hasMore=true. Continue until hasMore=false.', object({
+		notebook_id: { ...id, description: 'Filter by notebook id.' },
 		page: { ...page, description: 'Page number.' },
 		limit: { ...limit, description: 'Max notes per page.' },
 	}), async (args, signal) => {
-		const result = await service.listNotes({ notebookId: args.notebookId, page: args.page, limit: args.limit ?? 20 }, signal);
+		const result = await service.listNotes({
+			...(args.notebook_id === undefined ? {} : { notebookId: args.notebook_id }),
+			page: args.page,
+			limit: args.limit ?? 20,
+		}, signal);
 		return { ...result, items: result.items.map(summary) };
 	});
-	add('search_notes', [
-		'Note-level keyword (default), semantic, or hybrid search (one row per note). Use semantic_search_notes for semantic chunks or grep_notes for exact/regex line search.',
+	const searchDescription = [
+		semanticEnabled
+			? 'Keyword or hybrid search by note. For chunks use semantic_search_notes, for exact lines use grep_notes.'
+			: 'Note-level keyword search (one row per note). Use grep_notes for exact/regex line search.',
 		'Keyword filters (AND with spaces, - negates): notebook:"Name", tag:Name, title:Text, body:Text, any:1, type:note|todo, iscompleted:0|1, created:/updated:/due:YYYYMMDD or day-N/week-N/month-N/year-N, sourceurl:, resource:mime.',
-		'Semantic/hybrid require plain text, support page 1 only, and accept optional notebookId; without notebookId, hybrid falls back to keyword when semantic is unavailable.',
-	].join('\n'), object({
-		query: { type: 'string', description: 'Joplin filter query in keyword mode; plain text in semantic/hybrid.', minLength: 1 },
+		semanticEnabled
+			? 'Hybrid takes plain text on page 1 only. Its optional notebook_id scope survives keyword fallback on provider failure.'
+			: 'Use notebook:"Name" to scope keyword search. Keyword mode accepts Joplin filter syntax and supports paging.',
+	].join('\n');
+	const searchMode = semanticEnabled
+		? { type: 'string', enum: ['keyword', 'hybrid'], default: 'keyword', description: 'Search mode.' }
+		: { type: 'string', enum: ['keyword'], default: 'keyword', description: 'Keyword search only.' };
+	add('search_notes', searchDescription, object({
+		query: {
+			type: 'string',
+			minLength: 1,
+			description: semanticEnabled
+				? 'Joplin filter query in keyword mode; plain text in hybrid mode.'
+				: 'Joplin filter query for note-level keyword search.',
+		},
 		limit: { ...limit, description: 'Max results.' },
 		page: { ...page, description: 'Page number (keyword mode only).' },
-		mode: { type: 'string', enum: ['keyword', 'semantic', 'hybrid'], default: 'keyword', description: 'Search mode.' },
-		notebookId: { ...id, description: 'Notebook id filter (semantic/hybrid).' },
+		mode: searchMode,
+		...(semanticEnabled ? { notebook_id: { ...id, description: 'Notebook id filter for hybrid mode only.' } } : {}),
 	}, ['query']), async (args, signal) => {
-		const result = await service.search({ ...args, limit: args.limit ?? 20 }, signal);
-		const { items, ...metadata } = result;
-		const includeSearchMetadata = args.mode === 'semantic' || args.mode === 'hybrid';
-		// Keep one Desktop-style row per match; semantic modes add their engine details to that row.
+		const mode = args.mode ?? 'keyword';
+		if (args.notebook_id !== undefined && mode !== 'hybrid') throw new ServiceError('notebook_filter_requires_semantic_engine');
+		const result = await service.search({
+			query: args.query,
+			mode,
+			page: args.page,
+			limit: args.limit ?? 20,
+			...(args.notebook_id === undefined ? {} : { notebookId: args.notebook_id }),
+		}, signal);
+		const { items, notebookId, ...metadata } = result;
+		const includeSearchMetadata = mode === 'hybrid';
+		// Keep one row per note; hybrid results add their engine details to that row.
 		const results = items.map(note => ({
 			id: note.id,
 			title: note.title,
-			notebook_id: note.parent_id ?? note.notebook_id ?? null,
+			notebook_id: normalizeRootParent(note.parent_id ?? note.notebook_id),
 			updated_time: note.updated_time,
 			snippet: makeSnippet(note.body ?? '', args.query),
+			body_length: (note.body ?? '').length,
 			...searchSection(note, args.query, result.executedMode === 'keyword'
-				|| (args.mode === 'hybrid' && ['keyword', 'hybrid'].includes(note.provenance))),
+				|| (mode === 'hybrid' && ['keyword', 'hybrid'].includes(note.provenance))),
 			...(includeSearchMetadata ? Object.fromEntries(
 				['score', 'provenance', 'semanticExcerpt', 'chunk']
 					.filter(key => Object.hasOwn(note, key))
@@ -487,16 +518,17 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 		}));
 		return {
 			...metadata,
+			...(notebookId === undefined ? {} : { notebook_id: normalizeRootParent(notebookId) }),
 			results,
 		};
 	});
-	add('semantic_search_notes', [
-		'Chunk-level semantic search (no pagination; multiple chunks per note possible). Use search_notes for note-level keyword/hybrid queries or grep_notes for exact/regex lines.',
-		'Scope optionally with notebook_id or tag_id (mutually exclusive). Relevance caps: strict (5), normal (10), loose (20).',
+	if (semanticEnabled) add('semantic_search_notes', [
+		'Rank chunks by meaning. Multiple hits per note, no paging. Use search_notes for notes or grep_notes for lines.',
+		'Use at most one of notebook_id and tag_id.',
 	].join(' '), object({
 		query: { type: 'string', minLength: 1, description: 'Free-text semantic query.' },
-		notebook_id: { ...id, description: 'Notebook id scope (mutually exclusive with tag_id).' },
-		tag_id: { ...id, description: 'Tag id scope (mutually exclusive with notebook_id).' },
+		notebook_id: { ...id, description: 'Notebook scope.' },
+		tag_id: { ...id, description: 'Tag scope.' },
 		relevance: {
 			type: 'string',
 			enum: ['strict', 'normal', 'loose'],
@@ -516,7 +548,7 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 			results: result.items.map(item => ({
 				note_id: item.noteId,
 				title: item.title ?? null,
-				notebook_id: item.notebookId ?? null,
+				notebook_id: normalizeRootParent(item.notebookId),
 				chunk_index: item.chunkIndex,
 				chunk_text: item.chunkText,
 				score: Number(item.score.toFixed(3)),
@@ -532,30 +564,18 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 		section: { type: 'string', minLength: 1, description: 'Markdown outline path (e.g. "0", "1.2") or unique heading, including subsections.' },
 		offset: { type: 'integer', description: 'UTF-16 start offset.', minimum: 0 },
 		max_chars: { type: 'integer', description: 'Max UTF-16 code units (0 returns remainder).', minimum: 0 },
-		length: { type: 'integer', description: 'Legacy alias for max_chars.', minimum: 1 },
 		start_line: { type: 'integer', description: 'Inclusive 1-based first line (rejects char selectors).', minimum: 1 },
 		end_line: { type: 'integer', description: 'Inclusive 1-based last line (rejects char selectors).', minimum: 1 },
 	}, ['id']);
-	const legacyReadSchema = object({
-		id: { ...id, description: 'Note id.' },
-		output: { type: 'string', enum: ['inline', 'file', 'metadata'], default: 'inline', description: 'Output mode.' },
-		outline: { type: 'boolean', description: 'Return Markdown outline.' },
-		section: { type: 'string', minLength: 1, description: 'Markdown section path or heading.' },
-		offset: { type: 'integer', minimum: 0, description: 'UTF-16 start offset.' },
-		max_chars: { type: 'integer', minimum: 0, description: 'Max UTF-16 code units.' },
-		length: { type: 'integer', minimum: 1, description: 'Legacy alias for max_chars.' },
-		start_line: { type: 'integer', minimum: 1, description: 'First 1-based line.' },
-		end_line: { type: 'integer', minimum: 1, description: 'Last 1-based line.' },
-	}, ['id']);
 	const readDescription = [
-		'Read one note by id with its revision_id (for update_note.base_revision_id), metadata, and line count.',
-		'Slice inline by UTF-16 offset/max_chars or 1-based start_line/end_line (mutually exclusive). For Markdown, outline=true lists heading paths/ranges and section reads one path or unique heading (path 0 is preamble; refresh outline if revision_id changes).',
+		`Read one note by id with its revision_id${allowWrites ? ' (for update_note.base_revision_id)' : ''}, metadata, and line count.`,
+		'Slice by UTF-16 offsets or 1-based lines. Markdown outline=true lists paths. Read a section by path (0 for preamble) or unique heading. Refresh outline after edits.',
 		'Use output=metadata for size/hash only or output=file to export large notes.',
 	].join(' ');
 	/** Read one native snapshot, then derive inline, outline, file or metadata output from that exact source. */
-	const readNote = async (args, signal, context, legacyFields = false) => {
+	const readNote = async (args, signal, context) => {
 		const lineMode = Object.hasOwn(args, 'start_line') || Object.hasOwn(args, 'end_line');
-		const hasCharacterSelector = ['offset', 'max_chars', 'length'].some(key => Object.hasOwn(args, key));
+		const hasCharacterSelector = ['offset', 'max_chars'].some(key => Object.hasOwn(args, key));
 		const outlineMode = args.outline === true;
 		const sectionMode = Object.hasOwn(args, 'section');
 		if (['file', 'metadata'].includes(args.output) && (hasCharacterSelector || lineMode || outlineMode || sectionMode)) {
@@ -570,52 +590,21 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 		}
 		const note = await service.readNoteWithRevision(args.id, signal);
 		const text = note.body ?? '';
+		const metadata = nativeNoteMetadata(note);
 		if ((outlineMode || sectionMode) && note.markup_language === 2) throw new ServiceError('note_navigation_unsupported');
 		const sections = outlineMode || sectionMode ? noteOutline(text) : undefined;
 		const selectedSection = sectionMode ? resolveNoteSection(sections, args.section) : undefined;
 		if (outlineMode) {
-			const { body: _body, ...metadata } = note;
-			return {
-				...metadata, ...nativeNoteMetadata(note),
-				notebook_id: note.notebook_id ?? note.parent_id ?? null,
-				notebook_title: note.notebook_title ?? null,
-				tags: Array.isArray(note.tags) ? note.tags : [],
-				is_todo: legacyFields ? (note.is_todo ?? 0) : (note.is_todo === true || note.is_todo === 1),
-				todo_completed: legacyFields ? (note.todo_completed ?? 0) : Boolean(note.todo_completed),
-				body_length: text.length, totalLength: text.length,
-				body_total_line_count: bodyTotalLineCount(text),
-				outline: sections,
-			};
+			return { ...metadata, body_length: text.length, body_total_line_count: bodyTotalLineCount(text), outline: sections };
 		}
 		if (args.output === 'file') {
-			// Export the body and revision from this one native snapshot so the edited file can be checked against its source.
+			// Export the same snapshot whose revision will guard a later update.
 			const { file, resource } = getFileResources().exportNote(note, context.responsePayload);
-			const { body: _body, ...metadata } = note;
 			return embeddedResourceResult({
-				...metadata,
-				...nativeNoteMetadata(note),
-				notebook_id: note.notebook_id ?? note.parent_id ?? null,
-				notebook_title: note.notebook_title ?? null,
-				tags: Array.isArray(note.tags) ? note.tags : [],
-				is_todo: legacyFields ? (note.is_todo ?? 0) : (note.is_todo === true || note.is_todo === 1),
-				todo_completed: legacyFields ? (note.todo_completed ?? 0) : Boolean(note.todo_completed),
-				body_total_line_count: bodyTotalLineCount(text),
-				file,
+				...metadata, body_total_line_count: bodyTotalLineCount(text), file,
 			}, resource.uri, resource.mimeType, resource.blob);
 		}
-		if (args.output === 'metadata') {
-			const { body: _body, ...metadata } = note;
-			return {
-				...metadata,
-				...nativeNoteMetadata(note),
-				notebook_id: note.notebook_id ?? note.parent_id ?? null,
-				notebook_title: note.notebook_title ?? null,
-				tags: Array.isArray(note.tags) ? note.tags : [],
-				is_todo: legacyFields ? (note.is_todo ?? 0) : (note.is_todo === true || note.is_todo === 1),
-				todo_completed: legacyFields ? (note.todo_completed ?? 0) : Boolean(note.todo_completed),
-				...bodyMetadata(text),
-			};
-		}
+		if (args.output === 'metadata') return { ...metadata, ...bodyMetadata(text) };
 		const sliceStart = selectedSection?.start_offset ?? 0;
 		const sliceEnd = selectedSection?.end_offset ?? text.length;
 		let offset;
@@ -643,20 +632,11 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 				};
 			}
 		} else {
-			offset = Math.max(sliceStart, Math.min(args.offset ?? sliceStart, sliceEnd));
-			// Keep both the start and end of a chunk outside any split surrogate pair.
-			if (offset > sliceStart && offset < sliceEnd && /[\uDC00-\uDFFF]/.test(text[offset] ?? '')) offset--;
-			const requestedLength = args.max_chars ?? args.length;
-			end = requestedLength === undefined || requestedLength === 0
-				? sliceEnd
-				: Math.min(offset + requestedLength, sliceEnd);
-			if (end < sliceEnd && /[\uD800-\uDBFF]/.test(text[end - 1] ?? '')) end++;
-			chunk = text.slice(offset, end);
+			({ body: chunk, offset, end } = sliceUtf16(text, args.offset, args.max_chars, sliceStart, sliceEnd));
 		}
 		const nextOffset = end < sliceEnd ? end : null;
 		return {
-			...note,
-			...nativeNoteMetadata(note),
+			...metadata,
 			body: chunk,
 			body_total_line_count: bodyTotalLineCount(text),
 			...(returnedLineRange ?? {}),
@@ -664,46 +644,36 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 				section_path: selectedSection.path, section_heading: selectedSection.heading,
 				section_start_offset: sliceStart, section_end_offset: sliceEnd,
 			} : {}),
-			notebook_id: note.notebook_id ?? note.parent_id ?? null,
-			notebook_title: note.notebook_title ?? null,
-			tags: Array.isArray(note.tags) ? note.tags : [],
-			is_todo: legacyFields ? (note.is_todo ?? 0) : (note.is_todo === true || note.is_todo === 1),
-			todo_completed: legacyFields ? (note.todo_completed ?? 0) : Boolean(note.todo_completed),
 			body_length: text.length,
 			body_offset: offset,
 			body_returned_chars: chunk.length,
 			has_more: end < sliceEnd,
-			// Backward-compatible get_note fields use the same UTF-16 offsets.
-			offset,
-			nextOffset,
-			totalLength: text.length,
-			offsetUnit: 'utf16-code-unit',
+			next_offset: nextOffset,
 		};
 	};
 	add('read_note', readDescription, readSchema, readNote);
-	add('get_note', 'Deprecated alias for read_note (returns numeric is_todo 0/1 and todo_completed epoch ms). Use read_note instead.', legacyReadSchema, (args, signal, context) => readNote(args, signal, context, true));
 
 	if (allowWrites) {
+		/** Host-supplied file reference shared by both note write operations. */
+		const bodyFile = {
+			...object({
+				download_url: { type: 'string', minLength: 1, description: 'HTTPS download URL.' },
+				file_id: { type: 'string', minLength: 1, description: 'Client file id.' },
+				mime_type: { type: 'string', description: 'MIME type.' },
+				file_name: { type: 'string', description: 'File name.' },
+			}, ['download_url', 'file_id']),
+			description: 'UTF-8 body. Populated automatically by file-upload hosts; do not supply local paths or invented URLs.',
+		};
 		const createNoteSchema = object({
 			title: { ...title, minLength: 1, description: 'Note title.' },
-			body: { ...body, description: 'Markdown note body.' },
-			body_file: {
-				...object({
-					download_url: { type: 'string', minLength: 1, description: 'HTTPS download URL.' },
-					file_id: { type: 'string', minLength: 1, description: 'Client file id.' },
-					mime_type: { type: 'string', description: 'MIME type.' },
-					file_name: { type: 'string', description: 'File name.' },
-				}, ['download_url', 'file_id']),
-				description: 'UTF-8 file for large notes (HTTPS download host only; mutually exclusive with body).',
-			},
-			notebook_id: { ...id, description: 'Destination notebook id (see list_notebooks; or pass parentId).' },
-			parentId: { ...id, description: 'Legacy alias for notebook_id.' },
+			body: { ...body, description: 'Markdown note body. End non-empty notes with a trailing newline.' },
+			body_file: bodyFile,
+			notebook_id: { ...id, description: 'Destination id from list_notebooks.' },
 			is_todo: { type: 'boolean', description: 'Create as a to-do.' },
-			todo_due: { type: 'integer', description: 'To-do due time in Unix epoch ms (0 = none).' },
+			todo_due: { type: 'integer', description: 'Unix epoch ms (0 = none).' },
 			source_url: { type: 'string', description: 'Origin URL.' },
-		}, ['title']);
-		createNoteSchema.anyOf = [{ required: ['notebook_id'] }, { required: ['parentId'] }];
-		add('create_note', 'Create a Markdown note in a notebook (notebook_id or legacy parentId). Returns revision_id and body measurements. Use body_file for large notes on HTTPS-file hosts.',
+		}, ['title', 'notebook_id']);
+		add('create_note', 'Create a Markdown note in notebook_id from list_notebooks. Returns revision_id and body measurements. Use body_file for large notes on HTTPS-file hosts.',
 			createNoteSchema, async (args, signal, context) => {
 				if (Object.hasOwn(args, 'body_file') && Object.hasOwn(args, 'body')) throw new ServiceError('note_file_body_conflict');
 				let createArgs = args;
@@ -716,7 +686,7 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 				return {
 					id: note.id,
 					title: note.title,
-					notebook_id: note.notebook_id ?? note.parent_id,
+					notebook_id: normalizeRootParent(note.notebook_id ?? note.parent_id),
 					updated_time: note.updated_time,
 					revision_id: note.revision_id,
 					...bodyMetadata(note.body),
@@ -727,16 +697,8 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 			id: { ...id, description: 'Note id.' },
 			base_revision_id: { ...id, description: 'Current revision_id from read_note, grep_notes, create_note, or update_note.' },
 			title: { ...title, description: 'Note title.' },
-			body: { ...body, description: 'Full replacement body (overrides replace_text; conflicts with body_patch/body_file).' },
-			body_file: {
-				...object({
-					download_url: { type: 'string', minLength: 1, description: 'HTTPS download URL.' },
-					file_id: { type: 'string', minLength: 1, description: 'Client file id.' },
-					mime_type: { type: 'string', description: 'MIME type.' },
-					file_name: { type: 'string', description: 'File name.' },
-				}, ['download_url', 'file_id']),
-				description: 'UTF-8 replacement file for large rewrites (HTTPS download host only; conflicts with body/body_patch/replace_text).',
-			},
+			body: { ...body, description: 'Replaces the entire note body; never pass a partial slice or section from read_note. Conflicts with body_file, body_patch, and replace_text. End non-empty notes with a trailing newline.' },
+			body_file: bodyFile,
 			body_patch: {
 				type: 'string',
 				minLength: 1,
@@ -748,7 +710,7 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
  anchor
 +added
 
-Each source sequence must match once; hunks must be ordered and nonoverlapping. Prefix blank lines (a trailing empty line controls the final newline). Conflicts with body/body_file/replace_text.`,
+Each source sequence must match once; hunks must be ordered and nonoverlapping. Prefix blank lines. End non-empty notes with a trailing newline.`,
 			},
 			replace_text: {
 				...object({
@@ -759,23 +721,20 @@ Each source sequence must match once; hunks must be ordered and nonoverlapping. 
 			},
 			notebook_id: { ...id, description: 'Move to notebook id.' },
 			is_todo: { type: 'boolean', description: 'Convert to/from a to-do (resets todo_due and todo_completed unless explicitly supplied).' },
-			todo_due: { type: 'integer', description: 'To-do due time in Unix epoch ms (0 clears).' },
+			todo_due: { type: 'integer', description: 'Unix epoch ms (0 clears).' },
 			todo_completed: { type: 'boolean', description: 'Mark to-do complete or open.' },
 			source_url: { type: 'string', description: 'Origin URL ("" clears).' },
 		}, ['id', 'base_revision_id']);
-		// Require an update field alongside the two identifiers without repeating the file schema in union branches.
+		// Require at least one update field alongside the two identifiers.
 		updateSchema.minProperties = 3;
 		// Preserve the host hint: it supplies a downloadable file reference; this server cannot read client-local paths.
-		add('update_note', 'Update note fields using base_revision_id (reread on note_conflict). Body modes: replace_text (unique snippet), body_patch (line hunks), body (full replacement), or body_file (large rewrite). Preserves Markdown/HTML format.', updateSchema, async ({ id: noteId, ...changes }, signal, context) => {
-			const patchUpdate = Object.hasOwn(changes, 'body_patch');
-			if (patchUpdate && ['body_file', 'body', 'replace_text'].some(key => Object.hasOwn(changes, key))) {
-				throw new ServiceError('note_patch_body_conflict');
-			}
-			const bodyUpdate = ['body', 'body_file', 'body_patch', 'replace_text']
-				.some(key => Object.hasOwn(changes, key));
+		add('update_note', 'Use base_revision_id to update metadata or edit the body. Supply at most one of replace_text, body_patch, body or body_file. Preserves Markdown/HTML. Reread on note_conflict.', updateSchema, async ({ id: noteId, ...changes }, signal, context) => {
+			const bodyModes = ['body', 'body_file', 'body_patch', 'replace_text'];
+			const selectedBodyModes = bodyModes.filter(key => Object.hasOwn(changes, key));
+			if (selectedBodyModes.length > 1) throw new ServiceError('note_body_mode_conflict');
+			const bodyUpdate = selectedBodyModes.length === 1;
 			const fileUpdate = Object.hasOwn(changes, 'body_file');
 			if (fileUpdate) {
-				if (['body', 'replace_text'].some(key => Object.hasOwn(changes, key))) throw new ServiceError('note_file_body_conflict');
 				const { body_file, ...fields } = changes;
 				// Finish the download and UTF-8 validation before any note write can start.
 				changes = { ...fields, body: await readBodyFile(body_file, signal, context.requestPayload) };
@@ -801,22 +760,32 @@ Each source sequence must match once; hunks must be ordered and nonoverlapping. 
 			const result = await service.deleteNote(noteId, signal);
 			return { id: result.id ?? noteId, trashed: true };
 		}, deleteAnnotations);
-		add('create_notebook', 'Create a notebook, optionally under parent_id.', object({
+		add('create_notebook', 'Create a notebook at root or under parent_id.', object({
 			title: { ...title, description: 'Notebook title.', minLength: 1 },
-			parent_id: { ...id, description: 'Parent notebook id.' },
-		}, ['title']), (args, signal) => service.createNotebook(args, signal), createAnnotations);
+			parent_id: { ...nullableId, description: 'Parent notebook id, or null for the root.' },
+		}, ['title']), async (args, signal) => {
+			const { parent_id: parentId, ...fields } = args;
+			const notebook = await service.createNotebook({
+				...fields,
+				...(parentId == null ? {} : { parent_id: parentId }),
+			}, signal);
+			return {
+				...notebook,
+				parent_id: normalizeRootParent(notebook.parent_id),
+			};
+		}, createAnnotations);
 		const manageTagsSchema = object({
 			note_id: { ...id, description: 'Note id.' },
 			add: { type: 'array', minItems: 1, description: 'Tag titles to attach (created if missing).', items: { type: 'string', minLength: 1 } },
 			remove: { type: 'array', minItems: 1, description: 'Tag titles to detach.', items: { type: 'string', minLength: 1 } },
 		}, ['note_id']);
-		manageTagsSchema.anyOf = [{ required: ['add'] }, { required: ['remove'] }];
+		manageTagsSchema.minProperties = 2;
 		add('manage_tags', 'Add or remove tags on a note by title (missing added tags are created).', manageTagsSchema, (args, signal) => service.manageTags(args, signal), idempotentWriteAnnotations);
 	}
 
-	registerRevisionTools(add, service, { getFileResources });
-	registerGrepTools(add, service);
-	registerConflictTools(add, service, { getFileResources });
+	registerRevisionTools(add, service, { getFileResources, allowWrites });
+	registerGrepTools(add, service, { allowWrites, semanticEnabled });
+	registerConflictTools(add, service, { getFileResources, allowWrites });
 	registerTrashTools(add, service, { allowWrites });
 	registerAttachmentReferenceTools(add, service);
 	if (allowWrites) registerMaintenanceTools(add, service);
@@ -828,14 +797,6 @@ Each source sequence must match once; hunks must be ordered and nonoverlapping. 
 		async call(name, args = {}, signal, context = {}) {
 			const tool = tools.get(name);
 			if (!tool) throw new ServiceError('unknown_tool');
-			// Keep the public schema and local validation aligned while returning the documented error code.
-			const missingCreateNoteDestination = name === 'create_note'
-				&& args && typeof args === 'object' && !Array.isArray(args)
-				&& !Object.hasOwn(args, 'notebook_id') && !Object.hasOwn(args, 'parentId')
-				&& validateArguments({ ...tool.definition.inputSchema, anyOf: undefined }, args) === null;
-			if (missingCreateNoteDestination) {
-				return toolResult({ error: { code: 'notebook_id_required', message: 'Provide notebook_id or parentId (see list_notebooks).' } }, true);
-			}
 			const validationError = validateArguments(tool.definition.inputSchema, args);
 			if (validationError !== null) {
 				return toolResult({ error: { code: 'invalid_tool_arguments', message: validationError } }, true);
@@ -848,12 +809,12 @@ Each source sequence must match once; hunks must be ordered and nonoverlapping. 
 				const value = await tool.run(args, signal, { requestPayload, responsePayload });
 				if (isMcpToolResult(value)) {
 					// Project resource metadata without traversing or serializing its file bytes.
-					const metadata = await present(name, value.structuredContent, signal);
+					const metadata = present(name, value.structuredContent);
 					value.structuredContent = metadata;
 					value.content[0] = { type: 'text', text: JSON.stringify(metadata) };
 					return value;
 				}
-				return toolResult(await present(name, value, signal));
+				return toolResult(present(name, value));
 			} catch (error) {
 				// Report infrastructure and unexpected failures while keeping public tool errors stable.
 				logOperationError(error, { tool: name });
@@ -874,7 +835,9 @@ Each source sequence must match once; hunks must be ordered and nonoverlapping. 
 						safeMessage = revisionErrorMessages.get(code);
 					} else if (revisionToolNames.has(name)
 						|| (name === 'create_note' && (code.startsWith('note_file_') || code === 'invalid_note_file_input'))) {
-						safeMessage = revisionErrorMessages.get(code);
+							safeMessage = name === 'read_note_revision' && code === 'note_file_slice_conflict'
+								? conflictErrorMessages.get(code)
+								: revisionErrorMessages.get(code);
 					} else if (conflictToolNames.has(name)) {
 						safeMessage = conflictErrorMessages.get(code);
 					} else if (grepToolNames.has(name)) {

@@ -55,7 +55,7 @@ test('read_note_revision metadata output measures the exact historical UTF-8 bod
 		body_sha256: createHash('sha256').update(body, 'utf8').digest('hex'),
 		body_total_line_count: 2,
 	});
-	for (const field of ['body', 'offset', 'body_offset', 'body_returned_chars', 'has_more', 'nextOffset', 'totalLength', 'offsetUnit']) {
+	for (const field of ['body', 'offset', 'body_offset', 'body_returned_chars', 'has_more', 'next_offset', 'totalLength', 'offsetUnit']) {
 		assert.equal(Object.hasOwn(result, field), false, field);
 	}
 	assert.equal(reads, 1);
@@ -203,7 +203,7 @@ test('inline revision reads retain UTF-16 chunks and inline comparisons retain b
 	assert.equal(chunk.body, '😀');
 	assert.equal(chunk.body_total_line_count, 2);
 	assert.equal(chunk.body_offset, 1);
-	assert.equal(chunk.nextOffset, 3);
+	assert.equal(chunk.next_offset, 3);
 	assert.equal(chunk.has_more, true);
 	const comparison = await tools.get('compare_note_revisions').run({ note_id: noteId, from_revision_id: fromRevisionId });
 	assert.deepEqual(comparison, { title_diff: 'title', body_diff: 'body', metadata_changes: [] });

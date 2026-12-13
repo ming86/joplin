@@ -174,13 +174,14 @@ test('maintenance tool registration exposes only the selected notebook and tag a
 
 	assert.deepEqual([...tools.keys()], ['update_notebook', 'delete_notebook', 'create_tag', 'rename_tag']);
 	assert.equal(tools.get('update_notebook').inputSchema.additionalProperties, false);
-	assert.deepEqual(tools.get('update_notebook').inputSchema.anyOf, [{ required: ['title'] }, { required: ['parent_id'] }]);
-	assert.equal(tools.get('update_notebook').inputSchema.properties.parent_id.pattern, '^(?:[a-f0-9]{32})?$');
+	assert.equal(tools.get('update_notebook').inputSchema.minProperties, 2);
+	assert.deepEqual(tools.get('update_notebook').inputSchema.properties.parent_id.type, ['string', 'null']);
+	assert.equal(tools.get('update_notebook').inputSchema.properties.parent_id.pattern, '^[a-f0-9]{32}$');
 	assert.match(tools.get('delete_notebook').description, /Trash.*restore_notebook/);
 	assert.equal(tools.has('delete_tag'), false);
 	assert.equal(tools.has('permanently_delete_notebook'), false);
 
-	await tools.get('update_notebook').run({ id: notebookId, parent_id: '' }, 'signal');
+	await tools.get('update_notebook').run({ id: notebookId, parent_id: null }, 'signal');
 	await tools.get('delete_notebook').run({ id: notebookId }, 'signal');
 	await tools.get('create_tag').run({ title: 'New' }, 'signal');
 	await tools.get('rename_tag').run({ id: tagId, title: 'Renamed' }, 'signal');

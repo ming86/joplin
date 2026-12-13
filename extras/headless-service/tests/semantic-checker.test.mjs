@@ -1,6 +1,32 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { prepareSemanticCheck } from '../scripts/lib/prepare-semantic-check.mjs';
+
+const checkerPath = fileURLToPath(new URL('../scripts/check-semantic.mjs', import.meta.url));
+
+test('relevance checker rejects blank queries and explicit null options before opening the runtime', t => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'joplin-semantic-checker-'));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const baseCase = { query: 'plants', expectedNoteIds: ['a'.repeat(32)] };
+	const invalidCases = [
+		{ ...baseCase, query: ' \t\n ' },
+		{ ...baseCase, notebook_id: null, notebookId: 'b'.repeat(32) },
+		{ ...baseCase, notebookId: null },
+		{ ...baseCase, relevance: null },
+	];
+	for (const [index, invalidCase] of invalidCases.entries()) {
+		const casesPath = path.join(dir, `cases-${index}.json`);
+		fs.writeFileSync(casesPath, JSON.stringify({ cases: [invalidCase] }));
+		const result = spawnSync(process.execPath, [checkerPath, path.join(dir, 'missing-config.json'), casesPath], { encoding: 'utf8' });
+		assert.equal(result.status, 1);
+		assert.equal(result.stderr.trim(), 'invalid_relevance_cases');
+	}
+});
 
 test('relevance checker reconciles even a persisted ready index and drains new jobs', async () => {
 	const calls = []; let state = { state: 'ready', indexedNotes: 25 };

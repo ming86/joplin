@@ -16,7 +16,7 @@ function fixture() {
 	const tools = createTools({
 		async createNoteWithRevision(input) {
 			created.push(input);
-			const notebook_id = input.notebook_id ?? input.parentId;
+			const notebook_id = input.notebook_id;
 			return { id: noteId, title: input.title, notebook_id, parent_id: notebook_id, updated_time: 30, revision_id: 'd'.repeat(32), body: input.body ?? '' };
 		},
 		async updateNoteWithRevision(id, input) {
@@ -69,13 +69,13 @@ test('note field schemas expose writable due and source URL values with clear se
 	assert.equal(update.inputSchema.properties.body_patch.type, 'string');
 	assert.match(update.inputSchema.properties.body_patch.description, /bare @@.*space.*removed.*added/s);
 	assert.match(update.inputSchema.properties.body_patch.description, /match once.*ordered and nonoverlapping/);
-	assert.match(update.inputSchema.properties.body_patch.description, /final newline/);
+	assert.match(update.inputSchema.properties.body_patch.description, /trailing newline/);
 	assert.equal(update.inputSchema.minProperties, 3, 'metadata changes count as standalone updates');
 	assert.equal(Object.hasOwn(update.inputSchema, 'anyOf'), false, 'file properties stay only at the root schema');
 	assert.deepEqual(create._meta, { 'openai/fileParams': ['body_file'] });
 	assert.deepEqual(update._meta, { 'openai/fileParams': ['body_file'] });
 	assert.equal(Object.hasOwn(create.inputSchema.properties.body_file.properties, 'source_url'), false);
-	for (const branch of create.inputSchema.anyOf) assert.equal(Object.hasOwn(branch, 'properties'), false);
+	assert.equal(Object.hasOwn(create.inputSchema, 'anyOf'), false, 'file properties stay only at the root schema');
 });
 
 test('create_note forwards metadata and acknowledges the committed native snapshot for inline, omitted and file bodies', async () => {
@@ -132,6 +132,11 @@ test('create_note forwards metadata and acknowledges the committed native snapsh
 test('update_note accepts standalone metadata edits and forwards them with body_file', async () => {
 	const { tools, updated } = fixture();
 	const identifiers = { id: noteId, base_revision_id: revisionId };
+	const invalid = await tools.call('update_note', { ...identifiers, notebook_id: null });
+	assert.equal(invalid.isError, true);
+	assert.equal(JSON.parse(invalid.content[0].text).error.code, 'invalid_tool_arguments');
+	assert.deepEqual(updated, []);
+
 	const standalone = await tools.call('update_note', { ...identifiers, todo_due: -1, source_url: '' });
 	const fileUpdate = await tools.call('update_note', {
 		...identifiers, body_file: bodyFile, todo_due: 1700000000123, source_url: 'https://example.test/article',

@@ -484,12 +484,12 @@ test('read_note_revision MCP chunks historical text on UTF-16 boundaries and ret
 		async readNoteRevision() { return { note_id: noteId, revision_id: rev1, captured_time: 3, title: 'Old', body: 'x😀yz', metadata: { is_todo: 1 } }; },
 		async compareNoteRevisions() { return {}; },
 	});
-	assert.deepEqual([...tools.keys()], ['list_revisions', 'list_note_revisions', 'read_note_revision', 'compare_note_revisions']);
+	assert.deepEqual([...tools.keys()], ['list_revisions', 'read_note_revision', 'compare_note_revisions']);
 	const run = tools.get('read_note_revision').run;
 	const chunk = await run({ note_id: noteId, revision_id: rev1, offset: 2, max_chars: 1 });
 	assert.equal(chunk.body, '😀');
 	assert.equal(chunk.body_offset, 1);
-	assert.equal(chunk.nextOffset, 3);
+	assert.equal(chunk.next_offset, 3);
 	assert.equal(chunk.has_more, true);
 	assert.deepEqual(chunk.metadata, { is_todo: 1 });
 	const full = await run({ note_id: noteId, revision_id: rev1 });

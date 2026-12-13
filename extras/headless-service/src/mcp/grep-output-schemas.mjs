@@ -1,23 +1,17 @@
-/** Build a closed object schema for fixed result records. */
-const object = (properties, required = Object.keys(properties)) => ({
-	type: 'object',
-	properties,
-	required,
-	additionalProperties: false,
-});
+import { exactObject, id, nullableId } from './primitives.mjs';
 
-const line = object({
+const line = exactObject({
 	line_number: { type: 'integer', minimum: 1 },
 	text: { type: 'string' },
 	truncated: { type: 'boolean' },
 	line_length: { type: 'integer', minimum: 0 },
 });
 
-const match = object({
-	note_id: { type: 'string', pattern: '^[a-f0-9]{32}$' },
+const match = exactObject({
+	note_id: id,
 	title: { type: 'string' },
-	notebook_id: { type: ['string', 'null'], pattern: '^[a-f0-9]{32}$' },
-	revision_id: { type: 'string', pattern: '^[a-f0-9]{32}$' },
+	notebook_id: nullableId,
+	revision_id: id,
 	line_number: { type: 'integer', minimum: 1 },
 	text: { type: 'string' },
 	truncated: { type: 'boolean' },
@@ -28,11 +22,10 @@ const match = object({
 
 /** Success output schema for grep_notes structuredContent. */
 export const grepOutputSchemas = {
-	grep_notes: object({
-		accountEmail: { type: ['string', 'null'] },
+	grep_notes: exactObject({
 		items: { type: 'array', items: match },
 		page: { type: 'integer', minimum: 1 },
 		limit: { type: 'integer', minimum: 1, maximum: 100 },
 		hasMore: { type: 'boolean' },
-	}, ['accountEmail', 'items', 'page', 'limit', 'hasMore']),
+	}),
 };

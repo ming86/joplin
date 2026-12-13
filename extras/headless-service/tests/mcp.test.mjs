@@ -47,6 +47,35 @@ test('MCP string validation bounds Unicode counting and avoids expanding large s
 	assert.equal(observed.length, 2, 'overlong Unicode patterns do not reach the search service');
 });
 
+test('note previews and search snippets preserve surrogate pairs at their boundaries', async () => {
+	const previewPrefix = 'x'.repeat(319);
+	const notebookNote = { id: noteId, title: 'Unicode note', parent_id: folderId, markup_language: 2 };
+	const listBody = `${previewPrefix}😀`;
+	// Collapsing whitespace and lowercasing İ both shift the keyword's coordinates.
+	const anchoredBody = `${'İ'.repeat(159)} \n\t😀${'b'.repeat(79)}needle${'c'.repeat(153)}😀${'d'.repeat(12)}`;
+	const unanchoredBody = `${'x'.repeat(239)}😀suffix`;
+	const tools = createTools({
+		async listNotes() { return { items: [{ ...notebookNote, body: listBody }] }; },
+		async search() {
+			return { items: [
+				{ ...notebookNote, body: anchoredBody },
+				{ ...notebookNote, id: 'd'.repeat(32), body: unanchoredBody },
+			], executedMode: 'keyword' };
+		},
+	});
+
+	const [listRow] = (await tools.call('list_notes', {})).structuredContent.items;
+	assert.equal(listRow.preview, previewPrefix);
+	assert.equal(listRow.bodyTruncated, true);
+	assert.equal(listRow.body_length, listBody.length);
+
+	const { results } = (await tools.call('search_notes', { query: 'needle' })).structuredContent;
+	assert.match(results[0].snippet, /needle/);
+	assert.equal(results[0].body_length, anchoredBody.length);
+	assert.doesNotMatch(results[0].snippet, /\p{Surrogate}/u);
+	assert.doesNotMatch(results[1].snippet, /\p{Surrogate}/u);
+});
+
 test('MCP constructors reject invalid write flags and incomplete note-file stores', () => {
 	for (const options of [{ allowWrites: 'false' }, { allowAttachmentWrites: 0 }]) {
 		assert.throws(() => createMcpSession({}, options), { message: 'invalid_mcp_write_flags' });
@@ -97,7 +126,7 @@ test('MCP negotiates both pinned versions; unknown version proposes supported ve
 });
 test('requires valid initialization and ready notification; rejects second initialization', async () => {
 	const s = session();
-	assert.equal((await s.handle(call(2, 'get_note', { id: noteId }))).error.code, -32000);
+	assert.equal((await s.handle(call(2, 'read_note', { id: noteId }))).error.code, -32000);
 	assert.equal((await s.handle(request(1, 'initialize', {}))).error.code, -32602);
 	await s.handle(initialize('2025-11-25'));
 	assert.ok((await s.handle(call(2, 'get_status'))).error);
@@ -107,7 +136,7 @@ test('requires valid initialization and ready notification; rejects second initi
 });
 test('stateless sessions serve tools without a handshake and accept independent initialization requests', async () => {
 	const s = session({ stateless: true });
-	assert.equal((await s.handle(request(2, 'tools/list'))).result.tools.length, 19);
+	assert.equal((await s.handle(request(2, 'tools/list'))).result.tools.length, 17);
 	assert.equal((await s.handle(call(3, 'get_status'))).result.structuredContent.accountId, 'alice');
 	assert.equal((await s.handle(initialize('2025-11-25'))).result.protocolVersion, '2025-11-25');
 	assert.equal((await s.handle(initialize('2025-06-18'))).result.protocolVersion, '2025-06-18');
@@ -168,45 +197,30 @@ test('invalid envelopes and ids; unknown methods; no response or tool execution 
 test('default read-only catalog, annotations and disabled-tool enforcement', async () => {
 	const s = session(); await ready(s);
 	const tools = (await s.handle(request(2, 'tools/list'))).result.tools;
-	assert.equal(tools.length, 19); assert.ok(tools.every(t => t.annotations.readOnlyHint));
+	assert.equal(tools.length, 17); assert.ok(tools.every(t => t.annotations.readOnlyHint));
 	assert.ok(tools.some(t => t.name === 'read_note'));
 	assert.ok(tools.some(t => t.name === 'list_tags'));
 	assert.ok(tools.some(t => t.name === 'grep_notes'));
-	for (const name of ['list_revisions', 'list_note_revisions', 'read_note_revision', 'compare_note_revisions', 'list_conflicts', 'read_conflict', 'list_note_attachments', 'read_attachment']) {
+	for (const name of ['list_revisions', 'read_note_revision', 'compare_note_revisions', 'list_conflicts', 'read_conflict', 'list_note_attachments', 'read_attachment']) {
 		assert.ok(tools.some(tool => tool.name === name), name);
 	}
-	assert.equal((await s.handle(call(3, 'create_note', { parentId: folderId, title: 'x', body: 'y' }))).error.code, -32602);
+	assert.equal((await s.handle(call(3, 'create_note', { notebook_id: folderId, title: 'x', body: 'y' }))).error.code, -32602);
 	assert.equal((await s.handle(call(4, 'delete_note', { id: noteId }))).error.code, -32602);
 	assert.equal((await s.handle(request(5, 'tools/list', { cursor: 'bogus' }))).error.code, -32602);
 });
-test('published non-file write-tool anyOf branches contain their complete closed object schemas', async () => {
+test('published write schemas require a change without duplicating closed object properties', async () => {
 	const s = session({ allowWrites: true }); await ready(s);
 	try {
 		const tools = new Map((await s.handle(request(2, 'tools/list'))).result.tools.map(tool => [tool.name, tool]));
-		const expected = new Map([
-			['manage_tags', { required: ['note_id'], alternatives: [['add'], ['remove']] }],
-			['update_notebook', { required: ['id'], alternatives: [['title'], ['parent_id']] }],
-		]);
-
-		for (const [name, { required, alternatives }] of expected) {
-			const schema = tools.get(name)?.inputSchema;
-			assert.ok(schema, name);
+		for (const [name, required] of [['manage_tags', ['note_id']], ['update_notebook', ['id']]]) {
+			const schema = tools.get(name).inputSchema;
 			assert.deepEqual(schema.required, required, name);
 			assert.equal(schema.additionalProperties, false, name);
-			assert.equal(schema.anyOf.length, alternatives.length, name);
+			assert.equal(schema.minProperties, 2, name);
+			assert.equal(Object.hasOwn(schema, 'anyOf'), false, name);
 			for (const [propertyName, property] of Object.entries(schema.properties)) {
 				assert.equal(typeof property.description, 'string', `${name}.${propertyName} description`);
 				assert.ok(property.description.length > 0, `${name}.${propertyName} description`);
-			}
-			for (const [index, alternativeRequired] of alternatives.entries()) {
-				const branch = schema.anyOf[index];
-				assert.equal(branch.type, 'object', name);
-				assert.deepEqual(Object.keys(branch.properties), Object.keys(schema.properties), name);
-				assert.deepEqual(branch.required, [...required, ...alternativeRequired], name);
-				assert.equal(branch.additionalProperties, false, name);
-				for (const [propertyName, property] of Object.entries(branch.properties)) {
-					assert.equal(Object.hasOwn(property, 'description'), false, `${name}.anyOf[${index}].${propertyName} omits duplicated description`);
-				}
 			}
 		}
 
@@ -288,6 +302,7 @@ test('semantic search publishes ranked chunks, maps account inputs, and reports 
 		for (const [id, args, code] of [
 			[5, { query: '   ' }, 'invalid_query'],
 			[6, { query: 'dog', notebook_id: folderId, tag_id: noteId }, 'semantic_scope_conflict'],
+			[7, { query: 'dog', notebook_id: null }, 'invalid_tool_arguments'],
 		]) {
 			const invalid = await withIndex.handle(call(id, 'semantic_search_notes', args));
 			assert.equal(invalid.result.isError, true);
@@ -295,21 +310,67 @@ test('semantic search publishes ranked chunks, maps account inputs, and reports 
 		}
 		assert.equal(searchInputs.length, beforeInvalid, 'invalid inputs do not reach the semantic backend');
 
+		const scoped = await withIndex.handle(call(8, 'semantic_search_notes', { query: 'dog', notebook_id: folderId }));
+		assert.equal(scoped.result.isError, false);
+		assert.deepEqual(searchInputs.at(-1), { query: 'dog', notebookId: folderId, relevance: 'normal' });
+
 		searchChunks = async () => { throw new ServiceError('embedding_provider_unavailable'); };
-		const providerUnavailable = await withIndex.handle(call(7, 'semantic_search_notes', { query: 'dog' }));
+		const providerUnavailable = await withIndex.handle(call(9, 'semantic_search_notes', { query: 'dog' }));
 		assert.equal(providerUnavailable.result.isError, true);
 		assert.equal(toolError(providerUnavailable.result).code, 'embedding_provider_unavailable');
+		assert.deepEqual((await withIndex.handle(request(10, 'tools/list'))).result.tools, tools);
 	} finally { withIndex.close(); }
+});
+
+test('keyword and hybrid search route notebook filters through their respective interfaces', async () => {
+	const inputs = [];
+	const service = {
+		async search(input) {
+			inputs.push(input);
+			return {
+				requestedMode: input.mode ?? 'keyword', executedMode: input.mode ?? 'keyword',
+				items: [], semantic: { state: 'ready' }, hasMore: false,
+			};
+		},
+		async listNotes(input) { inputs.push(input); return { items: [] }; },
+	};
+	const enabled = createTools(service, { semanticEnabled: true });
+	for (const args of [{ notebook_id: folderId }, { mode: 'keyword', notebook_id: folderId }]) {
+		const result = await enabled.call('search_notes', { query: 'meeting', ...args });
+		assert.match(toolError(result).message, /notebook_id.*mode="hybrid".*notebook:"Name"/);
+	}
+	for (const name of ['list_notes', 'search_notes', 'semantic_search_notes']) {
+		const result = await enabled.call(name, {
+			...(name.includes('search') ? { query: 'meeting' } : {}), notebook_id: null,
+		});
+		assert.equal(toolError(result).code, 'invalid_tool_arguments');
+	}
+	assert.deepEqual(inputs, []);
+
+	assert.equal((await enabled.call('search_notes', { query: 'meeting', mode: 'hybrid', notebook_id: folderId })).isError, false);
+	assert.equal(inputs.at(-1).mode, 'hybrid');
+	assert.equal(inputs.at(-1).notebookId, folderId);
+	assert.equal(Object.hasOwn(inputs.at(-1), 'notebook_id'), false);
+	assert.equal((await enabled.call('search_notes', { query: 'notebook:"Work" meeting' })).isError, false);
+	assert.equal(inputs.at(-1).query, 'notebook:"Work" meeting');
+	assert.equal((await enabled.call('list_notes', { notebook_id: folderId })).isError, false);
+	assert.equal(inputs.at(-1).notebookId, folderId);
+
+	const disabled = createTools(service, { semanticEnabled: false });
+	for (const args of [{ mode: 'hybrid' }, { notebook_id: folderId }]) {
+		assert.equal(toolError(await disabled.call('search_notes', { query: 'meeting', ...args })).code, 'invalid_tool_arguments');
+	}
+	assert.equal(inputs.length, 3);
 });
 test('tool schemas reject account switching, arbitrary properties and invalid pagination before backend use', async () => {
 	let invoked = 0; const b = backend(); b.getNote = async () => { invoked++; throw Error('should not call'); };
 	const s = session({}, b); await ready(s);
-	for (const args of [{ id: noteId, accountId: 'bob' }, { id: '../settings' }, { id: noteId, length: 0 }]) assert.equal((await s.handle(call(4, 'get_note', args))).result.isError, true);
+	for (const args of [{ id: noteId, accountId: 'bob' }, { id: '../settings' }, { id: noteId, length: 0 }]) assert.equal((await s.handle(call(4, 'read_note', args))).result.isError, true);
 	for (const args of [{ query: 'x', limit: 101 }, { query: '', mode: 'keyword' }, { query: 'x', page: 0 }]) assert.equal((await s.handle(call(5, 'search_notes', args))).result.isError, true);
 	for (const args of [{ page: 1 }, { limit: 1 }]) assert.equal((await s.handle(call(6, 'list_notebooks', args))).result.isError, true);
 	assert.equal(invoked, 0);
 });
-test('create_note requires an explicit notebook and accepts either destination field', async () => {
+test('note destinations require explicit notebook IDs and reject the removed create alias', async () => {
 	const b = backend(); const createdInputs = [];
 	const createNoteWithRevision = b.createNoteWithRevision;
 	b.createNoteWithRevision = async input => { createdInputs.push(input); return createNoteWithRevision(input); };
@@ -318,22 +379,28 @@ test('create_note requires an explicit notebook and accepts either destination f
 	try {
 		const tools = (await s.handle(request(2, 'tools/list'))).result.tools;
 		const schema = tools.find(tool => tool.name === 'create_note').inputSchema;
-		assert.deepEqual(schema.required, ['title']);
-		assert.deepEqual(schema.anyOf, [{ required: ['notebook_id'] }, { required: ['parentId'] }]);
+		assert.ok(schema.required.includes('title'));
+		assert.ok(schema.required.includes('notebook_id'));
 		assert.match(schema.properties.notebook_id.description, /list_notebooks/);
-		assert.match(schema.properties.parentId.description, /alias/);
+		assert.equal(Object.hasOwn(schema.properties, 'parentId'), false);
 
 		const omitted = (await s.handle(call(3, 'create_note', { title: 'No destination' }))).result;
 		assert.equal(omitted.isError, true);
-		assert.equal(toolError(omitted).code, 'notebook_id_required');
+		assert.equal(toolError(omitted).code, 'invalid_tool_arguments');
 		assert.equal(createdInputs.length, 0, 'the configured default is not used');
 
 		const canonical = (await s.handle(call(4, 'create_note', { title: 'Canonical', notebook_id: folderId }))).result;
 		assert.equal(canonical.isError, false);
 		assert.deepEqual(createdInputs[0], { title: 'Canonical', body: '', notebook_id: folderId, is_todo: false });
-		const alias = (await s.handle(call(5, 'create_note', { title: 'Legacy alias', parentId: folderId }))).result;
-		assert.equal(alias.isError, false);
-		assert.deepEqual(createdInputs[1], { title: 'Legacy alias', body: '', notebook_id: folderId, is_todo: false });
+		for (const destination of [{ parentId: folderId }, { notebook_id: null }, { notebook_id: '' }]) {
+			const invalid = (await s.handle(call(5, 'create_note', { title: 'Invalid destination', ...destination }))).result;
+			assert.equal(toolError(invalid).code, 'invalid_tool_arguments');
+		}
+		assert.equal(createdInputs.length, 1);
+		const invalidUpdate = (await s.handle(call(6, 'update_note', {
+			id: noteId, base_revision_id: 'a'.repeat(32), notebook_id: null,
+		}))).result;
+		assert.equal(toolError(invalidUpdate).code, 'invalid_tool_arguments');
 	} finally { s.close(); }
 
 	const soleBackend = backend(); let notebookScans = 0; let writes = 0;
@@ -343,16 +410,39 @@ test('create_note requires an explicit notebook and accepts either destination f
 	const onlyNotebook = session({ allowWrites: true }, soleBackend, account()); await ready(onlyNotebook);
 	try {
 		const omitted = (await onlyNotebook.handle(call(2, 'create_note', { title: 'No destination' }))).result;
-		assert.equal(toolError(omitted).code, 'notebook_id_required');
+		assert.equal(toolError(omitted).code, 'invalid_tool_arguments');
 		assert.equal(notebookScans, 0, 'the sole-readable-notebook fallback is not queried');
 		assert.equal(writes, 0);
 	} finally { onlyNotebook.close(); }
 });
+test('notebook hierarchy inputs accept null for root and require a hex ID for nested placement', async () => {
+	const placements = [];
+	const tools = createTools({
+		async createNotebook(input) {
+			placements.push(input);
+			return { id: folderId, title: input.title, parent_id: input.parent_id ?? '' };
+		},
+	}, { allowWrites: true });
+
+	for (const parent_id of ['', 'ABC', 0]) {
+		const result = await tools.call('create_notebook', { title: 'Root', parent_id });
+		assert.equal(toolError(result).code, 'invalid_tool_arguments');
+	}
+	assert.deepEqual(placements, []);
+	for (const input of [{ title: 'Root' }, { title: 'Root', parent_id: null }]) {
+		const result = await tools.call('create_notebook', input);
+		assert.equal(result.structuredContent.parent_id, null);
+		assert.deepEqual(placements.at(-1), { title: 'Root' });
+	}
+	const nested = await tools.call('create_notebook', { title: 'Nested', parent_id: noteId });
+	assert.equal(nested.structuredContent.parent_id, noteId);
+	assert.deepEqual(placements.at(-1), { title: 'Nested', parent_id: noteId });
+});
 test('result identity/previews, Unicode paging and semantic fallback are explicit', async () => {
 	const b = backend(); const get = b.getNote; b.getNote = async () => ({ ...await get(), body: 'A😀B'.repeat(10000) });
 	const s = session({}, b); await ready(s);
-	let r = (await s.handle(call(2, 'get_note', { id: noteId, length: 2 }))).result;
-	assert.equal(r.structuredContent.body, 'A😀'); assert.equal(r.structuredContent.nextOffset, 3);
+	let r = (await s.handle(call(2, 'read_note', { id: noteId, max_chars: 2 }))).result;
+	assert.equal(r.structuredContent.body, 'A😀'); assert.equal(r.structuredContent.next_offset, 3);
 	assert.deepEqual(JSON.parse(r.content[0].text), r.structuredContent);
 	r = (await s.handle(call(3, 'search_notes', { query: 'x', mode: 'hybrid' }))).result;
 	assert.equal(r.structuredContent.executedMode, 'keyword'); assert.equal(r.structuredContent.semantic.state, 'unavailable');
@@ -361,13 +451,13 @@ test('result identity/previews, Unicode paging and semantic fallback are explici
 	assert.equal(r.structuredContent.results[0].snippet, 'alice');
 	assert.ok(!('body' in r.structuredContent.results[0]));
 	r = (await s.handle(call(4, 'search_notes', { query: 'x', mode: 'semantic' }))).result;
-	assert.equal(r.structuredContent.executedMode, null); assert.equal(r.structuredContent.semantic.reason, 'not_implemented');
+	assert.equal(toolError(r).code, 'invalid_tool_arguments');
 });
 test('opt-in writes also require account permission, preserve unknown outcomes and never retry', async () => {
 	let calls = 0; const b = backend(); b.createNoteWithRevision = async () => { calls++; throw new ServiceError('write_outcome_unknown', true); };
 	const config = account(); config.permissions = ['read'];
 	const denied = session({ allowWrites: true }, b, config); await ready(denied);
-	const args = { parentId: folderId, title: 'x', body: 'y' };
+	const args = { notebook_id: folderId, title: 'x', body: 'y' };
 	assert.equal(toolError((await denied.handle(call(2, 'create_note', args))).result).code, 'operation_not_permitted'); assert.equal(calls, 0);
 	const s = session({ allowWrites: true }, b); await ready(s);
 	const result = (await s.handle(call(2, 'create_note', args))).result;
@@ -391,31 +481,37 @@ test('write replies expose revision metadata and unexpected errors stay safe', a
 	assert.equal(Object.hasOwn(r.structuredContent, 'saved'), false);
 	assert.equal(Object.hasOwn(r.structuredContent, 'synchronization'), false);
 	b.getNote = async () => { throw new Error('secret upstream payload'); };
-	assert.ok(!JSON.stringify(await s.handle(call(4, 'get_note', { id: noteId }))).includes('secret upstream'));
+	assert.ok(!JSON.stringify(await s.handle(call(4, 'read_note', { id: noteId }))).includes('secret upstream'));
 });
 test('active duplicate ids, concurrency, cancellation and close reach underlying AbortSignal', async () => {
 	const b = backend(); b.getNote = async (_id, signal) => { await once(signal, 'abort'); throw new ServiceError('request_cancelled'); };
 	const s = session({ maxConcurrent: 1 }, b); await ready(s);
-	const pending = s.handle(call('slow', 'get_note', { id: noteId }));
-	assert.equal((await s.handle(call('slow', 'get_note', { id: noteId }))).error.code, -32600);
-	assert.equal((await s.handle(call('other', 'get_note', { id: noteId }))).error.code, -32000);
+	const pending = s.handle(call('slow', 'read_note', { id: noteId }));
+	assert.equal((await s.handle(call('slow', 'read_note', { id: noteId }))).error.code, -32600);
+	assert.equal((await s.handle(call('other', 'read_note', { id: noteId }))).error.code, -32000);
 	assert.equal(await s.handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'slow' } }), null);
 	assert.equal(toolError((await pending).result).code, 'request_cancelled');
-	const more = s.handle(call(5, 'get_note', { id: noteId })); s.close(); await more;
+	const more = s.handle(call(5, 'read_note', { id: noteId })); s.close(); await more;
 	assert.ok((await s.handle(call(6, 'get_status'))).error);
 });
 test('stdio fragmented UTF-8, CRLF, multiple frames, invalid JSON and EOF', async () => {
 	const input = new PassThrough(); const output = new PassThrough(); let data = '';
-	output.on('data', b => { data += b; }); const t = serveStdio(session(), { input, output });
+	const b = backend(); const search = b.search; let observedQuery;
+	b.search = async (...args) => { [observedQuery] = args; return search(...args); };
+	output.on('data', chunk => { data += chunk; }); const t = serveStdio(session({}, b), { input, output });
 	const bytes = Buffer.from(`${JSON.stringify(initialize('2025-11-25'))}\r\n`);
 	for (const byte of bytes) input.write(Buffer.from([byte]));
 	input.write('{bad}\n'); input.write('[]\n');
 	input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-	input.write(`${JSON.stringify(call(2, 'search_notes', { query: '笔记' }))}\n`);
+	const searchBytes = Buffer.from(`${JSON.stringify(call(2, 'search_notes', { query: '笔记' }))}\n`);
+	for (const byte of searchBytes) input.write(Buffer.from([byte]));
 	await new Promise(r => setTimeout(r, 30)); input.end(); await t.done;
 	const responses = data.trim().split('\n').map(JSON.parse);
 	assert.ok(responses.some(r => r.error?.code === -32700)); assert.ok(responses.some(r => r.error?.code === -32600));
-	assert.equal(responses.find(r => r.id === 2).result.structuredContent.accountEmail, 'alice@example.test');
+	assert.equal(observedQuery, '笔记');
+	const result = responses.find(r => r.id === 2).result.structuredContent;
+	assert.equal(result.results[0].id, noteId);
+	assert.equal(Object.hasOwn(result, 'accountEmail'), false);
 });
 test('stdio accepts a request larger than the former frame cap', async () => {
 	const input = new PassThrough(); const output = new PassThrough(); let data = '';
@@ -523,9 +619,9 @@ test('launched MCP process uses real HTTP, survives API failure, and does not re
 	const config = path.join(dir, 'mcp.json'); fs.writeFileSync(config, JSON.stringify({ accountId: 'a', baseUrl: url, apiTokenFile: token, allowWrites: true }));
 	const client = new StdioTestClient(config); t.after(() => client.close());
 	await client.initialize();
-	const r = await client.call('create_note', { parentId: folderId, title: 'x', body: 'y' });
+	const r = await client.call('create_note', { notebook_id: folderId, title: 'x', body: 'y' });
 	assert.equal(toolError(r).code, 'write_outcome_unknown'); assert.equal(posts, 1);
-	assert.equal((await client.call('get_note', { id: noteId })).isError, true);
+	assert.equal((await client.call('read_note', { id: noteId })).isError, true);
 	assert.deepEqual(await client.request('ping'), {}); assert.ok(!client.stderr.includes('private response'));
 	await client.close(); assert.equal(client.child.exitCode, 0);
 });
@@ -544,8 +640,8 @@ test('stdio handles malformed UTF-8, incomplete frames and tool listing', async 
 test('two MCP sessions with identical note ids stay bound to their own account', async () => {
 	const a = session({}, backend('alice'), account('alice')); const b = session({}, backend('bob'), account('bob'));
 	await ready(a); await ready(b);
-	assert.equal((await a.handle(call(2, 'get_note', { id: noteId }))).result.structuredContent.body, 'alice');
-	assert.equal((await b.handle(call(2, 'get_note', { id: noteId }))).result.structuredContent.body, 'bob');
+	assert.equal((await a.handle(call(2, 'read_note', { id: noteId }))).result.structuredContent.body, 'alice');
+	assert.equal((await b.handle(call(2, 'read_note', { id: noteId }))).result.structuredContent.body, 'bob');
 });
 test('stdio output failure is handled instead of an unhandled broken-pipe exception', async () => {
 	const input = new PassThrough(); const output = new PassThrough(); output.on('data', () => {});

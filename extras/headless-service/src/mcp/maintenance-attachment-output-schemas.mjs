@@ -1,33 +1,22 @@
-const id = { type: 'string', pattern: '^[a-f0-9]{32}$' };
-const accountEmail = { type: ['string', 'null'] };
+import { exactObject, id, nullableId } from './primitives.mjs';
+
 const nullableString = { type: ['string', 'null'] };
 const bit = { type: 'integer', enum: [0, 1] };
 const nonNegativeInt = { type: 'integer', minimum: 0 };
 
-const object = (properties, required = Object.keys(properties), description) => ({
-	type: 'object',
-	...(description ? { description } : {}),
-	properties,
-	required,
-	additionalProperties: false,
-});
-
 const notebook = {
 	id,
 	title: { type: 'string' },
-	parent_id: { type: 'string', description: 'Parent id ("" for root).' },
-	accountEmail,
+	parent_id: { ...nullableId, description: 'Null at root.' },
 };
 
 const tag = {
 	id,
 	title: { type: 'string' },
-	accountEmail,
 };
 
 const attachment = {
 	id,
-	accountEmail,
 	filename: { type: 'string' },
 	title: nullableString,
 	mime: nullableString,
@@ -40,32 +29,31 @@ const attachment = {
 	is_locked: bit,
 };
 
-const attachmentRequired = ['id', 'accountEmail'];
+const attachmentRequired = ['id'];
 
 /** Success output schemas for maintenance and attachment tools' structuredContent. */
 export const maintenanceAttachmentOutputSchemas = {
-	update_notebook: object(notebook, ['id', 'title', 'parent_id', 'accountEmail']),
-	delete_notebook: object({
+	update_notebook: exactObject(notebook),
+	delete_notebook: exactObject({
 		id,
 		trashed: { type: 'boolean', const: true },
-		accountEmail,
-	}, ['id', 'trashed', 'accountEmail']),
-	create_tag: object(tag, ['id', 'title', 'accountEmail']),
-	rename_tag: object(tag, ['id', 'title', 'accountEmail']),
-	list_note_attachments: object({
+	}),
+	create_tag: exactObject(tag),
+	rename_tag: exactObject(tag),
+	list_note_attachments: exactObject({
 		note_id: id,
-		attachments: { type: 'array', items: object(attachment, attachmentRequired) },
+		attachments: { type: 'array', items: exactObject(attachment, attachmentRequired) },
 	}, ['note_id', 'attachments']),
-	read_attachment: object({
+	read_attachment: exactObject({
 		...attachment,
 		filename: { type: 'string' },
-		uri: { type: 'string', description: 'joplin-resource URI for the embedded file bytes.' },
-	}, ['id', 'accountEmail', 'filename', 'uri']),
-	create_attachment: object({
+		uri: { type: 'string', description: 'joplin-resource URI for the attachment bytes via resources/read.' },
+	}, ['id', 'filename', 'uri']),
+	create_attachment: exactObject({
 		...attachment,
 		filename: { type: 'string' },
 		resource_id: id,
 		markdown_link: { type: 'string', description: 'Joplin Markdown link to insert with update_note.' },
-	}, ['id', 'accountEmail', 'filename', 'resource_id', 'markdown_link']),
-	update_attachment: object(attachment, attachmentRequired),
+	}, ['id', 'filename', 'resource_id', 'markdown_link']),
+	update_attachment: exactObject(attachment, attachmentRequired),
 };

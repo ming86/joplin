@@ -1,16 +1,10 @@
-/** Build a closed object schema for fixed result records. */
-const object = (properties, required = Object.keys(properties)) => ({
-	type: 'object',
-	properties,
-	required,
-	additionalProperties: false,
-});
+import { exactObject, id, nullableId } from './primitives.mjs';
 
 const time = { type: 'integer', minimum: 0 };
-const reference = object({
-	id: { type: 'string', pattern: '^[a-f0-9]{32}$' },
+const reference = exactObject({
+	id,
 	title: { type: 'string' },
-	parent_id: { type: 'string' },
+	parent_id: nullableId,
 	created_time: time,
 	updated_time: time,
 	deleted_time: time,
@@ -19,10 +13,9 @@ const reference = object({
 
 /** Success output schema for list_attachment_notes structuredContent. */
 export const attachmentReferenceOutputSchemas = {
-	list_attachment_notes: object({
-		attachment_id: { type: 'string', pattern: '^[a-f0-9]{32}$' },
-		accountEmail: { type: ['string', 'null'] },
+	list_attachment_notes: exactObject({
+		attachment_id: id,
 		items: { type: 'array', items: reference },
 		hasMore: { type: 'boolean' },
-	}, ['attachment_id', 'accountEmail', 'items', 'hasMore']),
+	}),
 };

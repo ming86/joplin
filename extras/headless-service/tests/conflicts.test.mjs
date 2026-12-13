@@ -187,12 +187,12 @@ test('read_conflict chunks each available side on UTF-16 boundaries and retains 
 	assert.equal(chunk.conflict.note.body_offset, 1);
 	assert.equal(chunk.conflict.note.body_returned_chars, 2);
 	assert.equal(chunk.conflict.note.has_more, true);
-	assert.equal(chunk.conflict.note.nextOffset, 3);
+	assert.equal(chunk.conflict.note.next_offset, 3);
 	assert.equal(chunk.original.note.body, '😀');
 	assert.equal(chunk.original.note.body_length, 8);
 	assert.equal(chunk.original.note.body_total_line_count, 2);
 	assert.equal(chunk.original.note.body_offset, 1);
-	assert.equal(chunk.original.note.nextOffset, 3);
+	assert.equal(chunk.original.note.next_offset, 3);
 	assert.equal(chunk.conflict.note.revision_id, undefined);
 
 	service.readConflict = async () => ({

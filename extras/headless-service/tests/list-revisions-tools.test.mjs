@@ -7,13 +7,11 @@ const noteId = 'a'.repeat(32);
 const notebookId = 'b'.repeat(32);
 const revisionId = 'c'.repeat(32);
 const accountId = 'local-binding';
-const accountEmail = 'reader@example.test';
 
 /** Make a list_revisions MCP session that records the service boundary calls. */
 function sessionWithRevisionService({ listRevisions } = {}) {
 	const calls = [];
 	const service = {
-		async status() { return { accountId, accountEmail }; },
 		async listRevisions(input, signal) {
 			calls.push({ input, signal });
 			return listRevisions ? listRevisions(input) : {
@@ -30,9 +28,6 @@ function sessionWithRevisionService({ listRevisions } = {}) {
 				limit: input.limit,
 				hasMore: false,
 			};
-		},
-		async listNoteRevisions(input) {
-			return { accountId, items: [], hasMore: false };
 		},
 	};
 	return { session: createMcpSession(service, { stateless: true }), calls };
@@ -67,12 +62,10 @@ test('list_revisions publishes the read-only selector, timestamp, pagination, an
 		assert.match(input.until.description, /Exclusive upper bound/);
 		assert.match(definition.description, /unioned/);
 		assert.match(definition.description, /deleted notes/);
-		assert.match(definition.description, /list_note_revisions/);
+		assert.match(definition.description, /note_ids/);
 		assert.match(definition.description, /item_updated_time/);
 
-		const oldHistoryLimit = tools.get('list_note_revisions').inputSchema.properties.limit;
-		assert.equal(oldHistoryLimit.maximum, 100);
-		assert.equal(oldHistoryLimit.default, 20);
+		assert.equal(tools.has('list_note_revisions'), false);
 
 		const called = await session.handle({
 			jsonrpc: '2.0', id: 2, method: 'tools/call',
@@ -83,8 +76,7 @@ test('list_revisions publishes the read-only selector, timestamp, pagination, an
 		assert.ok(calls[0].signal instanceof AbortSignal);
 
 		const response = called.result.structuredContent;
-		assert.deepEqual(Object.keys(response).sort(), ['accountEmail', 'hasMore', 'items', 'limit', 'page']);
-		assert.equal(response.accountEmail, accountEmail);
+		assert.deepEqual(Object.keys(response).sort(), ['hasMore', 'items', 'limit', 'page']);
 		assert.equal(Object.hasOwn(response, 'accountId'), false);
 		assert.deepEqual(Object.keys(response.items[0]).sort(), [
 			'captured_time', 'current_notebook_id', 'current_title', 'note_id', 'parent_revision_id', 'revision_id',
@@ -95,7 +87,7 @@ test('list_revisions publishes the read-only selector, timestamp, pagination, an
 
 		const output = definition.outputSchema;
 		assert.equal(output.additionalProperties, false);
-		assert.deepEqual(output.required, ['accountEmail', 'items', 'page', 'limit', 'hasMore']);
+		assert.deepEqual(output.required, ['items', 'page', 'limit', 'hasMore']);
 		assert.deepEqual(Object.keys(response).sort(), Object.keys(output.properties).sort());
 		assert.equal(output.properties.items.items.additionalProperties, false);
 		assert.deepEqual(Object.keys(response.items[0]).sort(), Object.keys(output.properties.items.items.properties).sort());

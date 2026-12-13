@@ -13,7 +13,7 @@ const bodyFile = { download_url: 'https://files.example.test/generated?secret=hi
 function fixture(t, overrides = {}, options = {}) {
 	const service = {
 		async createNoteWithRevision(args) {
-			const notebook_id = args.notebook_id ?? args.parentId ?? notebookId;
+			const notebook_id = args.notebook_id;
 			return { id: noteId, title: args.title, notebook_id, parent_id: notebook_id, updated_time: 20, revision_id: 'c'.repeat(32), body: args.body ?? '' };
 		},
 		...overrides,
@@ -55,14 +55,12 @@ test('create_note accepts a large UTF-8 file body and measures the committed sna
 	assert.deepEqual(definition._meta, { 'openai/fileParams': ['body_file'] });
 	assert.deepEqual(Object.keys(definition.inputSchema.properties.body_file.properties), ['download_url', 'file_id', 'mime_type', 'file_name']);
 	assert.deepEqual(definition.inputSchema.properties.body_file.required, ['download_url', 'file_id']);
-	assert.match(definition.inputSchema.properties.body_file.description, /UTF-8 file for large notes/);
+	assert.match(definition.inputSchema.properties.body_file.description, /file-upload hosts/);
 	assert.match(definition.description, /body_file for large notes/);
 	assert.match(definition.description, /revision_id/);
 	assert.match(definition.description, /body measurements/);
-	assert.deepEqual(definition.inputSchema.anyOf, [
-		{ required: ['notebook_id'] },
-		{ required: ['parentId'] },
-	]);
+	assert.deepEqual(definition.inputSchema.required, ['title', 'notebook_id']);
+	assert.equal(Object.hasOwn(definition.inputSchema.properties, 'parentId'), false);
 	assert.equal(definition.inputSchema.additionalProperties, false);
 
 	const result = await tools.call('create_note', {
@@ -85,9 +83,10 @@ test('create_note file parameter keeps destination, nested-file and closed-objec
 	const tools = fixture(t, { async createNoteWithRevision() { writes++; return { id: noteId, title: 'Unexpected' }; } });
 	const validFile = { download_url: bodyFile.download_url, file_id: bodyFile.file_id };
 
-	const missingDestination = await tools.call('create_note', { title: 'Missing destination', body_file: validFile });
-	assert.equal(JSON.parse(missingDestination.content[0].text).error.code, 'notebook_id_required');
 	for (const args of [
+		{ title: 'Missing destination', body_file: validFile },
+		{ title: 'Root destination', notebook_id: null, body_file: validFile },
+		{ title: 'Legacy destination', parentId: notebookId, body_file: validFile },
 		{ title: 'Missing file id', notebook_id: notebookId, body_file: { download_url: bodyFile.download_url } },
 		{ title: 'Unknown root field', notebook_id: notebookId, body_file: validFile, local_path: '/tmp/body.md' },
 		{ title: 'Unknown file field', notebook_id: notebookId, body_file: { ...validFile, local_path: '/tmp/body.md' } },
@@ -131,16 +130,16 @@ test('inline and body-free create_note payloads retain input fields and report a
 	const tools = fixture(t, {
 		async createNoteWithRevision(args) {
 			calls.push(args);
-			const parent_id = args.notebook_id ?? args.parentId;
+			const parent_id = args.notebook_id;
 			return { id: noteId, title: args.title, parent_id, updated_time: 30, revision_id: 'e'.repeat(32), body: args.body ?? '' };
 		},
 	}, { async readBodyFile() { throw new Error('inline creates should not download'); } });
 	const inline = await tools.call('create_note', {
-		title: 'Inline', parentId: notebookId, body: '# Inline', is_todo: true,
+		title: 'Inline', notebook_id: notebookId, body: '# Inline', is_todo: true,
 	});
 	const metadataOnly = await tools.call('create_note', { title: 'Empty', notebook_id: notebookId });
 	assert.deepEqual(calls, [
-		{ title: 'Inline', parentId: notebookId, body: '# Inline', is_todo: true },
+		{ title: 'Inline', notebook_id: notebookId, body: '# Inline', is_todo: true },
 		{ title: 'Empty', notebook_id: notebookId },
 	]);
 	assert.deepEqual(inline.structuredContent, {

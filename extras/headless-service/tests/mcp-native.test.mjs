@@ -88,11 +88,11 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	fs.writeFileSync(configFile, JSON.stringify(conf));
 	const mcp = new StdioTestClient(configFile); t.after(() => mcp.close());
 	await mcp.initialize();
-	assert.equal((await mcp.request('tools/list')).tools.length, 32);
+	assert.equal((await mcp.request('tools/list')).tools.length, 29);
 	const marker = `mcpacceptance${randomBytes(6).toString('hex')}`;
 	const initialBody = `${marker} initial 笔记\r\nsecond 😀\nthird\r`;
 	const revisedBody = `${marker} revised 😀`;
-	let result = await mcp.call('create_note', { parentId: notebook.id, title: 'MCP temporary note', body: initialBody });
+	let result = await mcp.call('create_note', { notebook_id: notebook.id, title: 'MCP temporary note', body: initialBody });
 	assert.equal(result.isError, false, JSON.stringify(result));
 	assert.deepEqual(Object.keys(result.structuredContent).sort(), [
 		'body_length', 'body_sha256', 'body_size_bytes', 'body_total_line_count',
@@ -124,15 +124,15 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	assert.equal(createdRevision.structuredContent.body, initialBody);
 	assert.equal(createdRevision.structuredContent.body_length, initialBody.length);
 	assert.equal(createdRevision.structuredContent.body_total_line_count, 4);
-	result = await mcp.call('get_note', { id: noteId }); assert.equal(result.structuredContent.body, revisedBody);
-	const history = await mcp.call('list_note_revisions', { note_id: noteId });
+	result = await mcp.call('read_note', { id: noteId }); assert.equal(result.structuredContent.body, revisedBody);
+	const history = await mcp.call('list_revisions', { note_ids: [noteId] });
 	assert.equal(history.isError, false);
 	assert.ok(history.structuredContent.items.length >= 2);
 	const currentRevisionId = history.structuredContent.items[0].revision_id;
 	const historicalRevisionId = history.structuredContent.items.at(-1).revision_id;
 	assert.equal(currentRevisionId, result.structuredContent.revision_id);
 	assert.equal(historicalRevisionId, initialRevisionId);
-	const emptyNote = await mcp.call('create_note', { parentId: notebook.id, title: 'MCP empty note' });
+	const emptyNote = await mcp.call('create_note', { notebook_id: notebook.id, title: 'MCP empty note' });
 	assert.equal(emptyNote.isError, false, JSON.stringify(emptyNote));
 	assert.deepEqual(Object.keys(emptyNote.structuredContent).sort(), [
 		'body_length', 'body_sha256', 'body_size_bytes', 'body_total_line_count',
@@ -154,7 +154,7 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 		limit: 101,
 	});
 	assert.equal(accountHistory.isError, false, JSON.stringify(accountHistory));
-	assert.ok(Object.hasOwn(accountHistory.structuredContent, 'accountEmail'));
+	assert.ok(!Object.hasOwn(accountHistory.structuredContent, 'accountEmail'));
 	assert.equal(Object.hasOwn(accountHistory.structuredContent, 'accountId'), false);
 	assert.equal(accountHistory.structuredContent.limit, 101);
 	assert.equal(accountHistory.structuredContent.hasMore, false);
@@ -201,7 +201,7 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	const patchMarker = `mcppatch${randomBytes(6).toString('hex')}`;
 	const patchBody = `${patchMarker} header\n## Alpha\nfirst: old\nkeep alpha\n\n## Beta\nsecond: old\nkeep beta\n${patchMarker} footer`;
 	const patchNote = await mcp.call('create_note', {
-		parentId: notebook.id,
+		notebook_id: notebook.id,
 		title: 'MCP context patch fixture',
 		body: patchBody,
 	});
@@ -231,15 +231,15 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	assert.deepEqual(outlineRead.structuredContent.outline.map(entry => entry.path), ['0', '1', '2']);
 	assert.equal(Object.hasOwn(outlineRead.structuredContent, 'body'), false);
 	assert.equal(Object.hasOwn(outlineRead.structuredContent, 'body_offset'), false);
-	const betaSection = await mcp.call('get_note', { id: patchNoteId, section: 'Beta' });
+	const betaSection = await mcp.call('read_note', { id: patchNoteId, section: 'Beta' });
 	assert.equal(betaSection.isError, false, JSON.stringify(betaSection));
 	assert.equal(betaSection.structuredContent.revision_id, baseRevisionId);
 	assert.equal(betaSection.structuredContent.body, patchBody.slice(patchBody.indexOf('## Beta')));
 	assert.equal(betaSection.structuredContent.section_path, '2');
 	assert.equal(betaSection.structuredContent.body_offset, patchBody.indexOf('## Beta'));
 	assert.equal(betaSection.structuredContent.body_length, patchBody.length);
-	assert.equal(betaSection.structuredContent.nextOffset, null);
-	assert.equal(betaSection.structuredContent.is_todo, 0);
+	assert.equal(betaSection.structuredContent.next_offset, null);
+	assert.equal(betaSection.structuredContent.is_todo, false);
 
 	// Both boundary insertions and the interior edits match the same original source snapshot.
 	const bodyPatch = `@@\n+${patchMarker} leading\n ${patchMarker} header\n ## Alpha\n-first: old\n+first: new\n+first: added\n keep alpha\n@@\n ## Beta\n-second: old\n+second: new\n keep beta\n ${patchMarker} footer\n+${patchMarker} trailing\n`;
@@ -268,7 +268,7 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	assert.equal(patchRead.structuredContent.title, 'MCP context patch fixture updated');
 	assert.equal(patchRead.structuredContent.revision_id, patched.structuredContent.revision_id);
 
-	const patchHistory = await mcp.call('list_note_revisions', { note_id: patchNoteId });
+	const patchHistory = await mcp.call('list_revisions', { note_ids: [patchNoteId] });
 	assert.equal(patchHistory.isError, false);
 	assert.ok(patchHistory.structuredContent.items.some(item => item.revision_id === baseRevisionId));
 	assert.ok(patchHistory.structuredContent.items.some(item => item.revision_id === patched.structuredContent.revision_id));
@@ -310,7 +310,7 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	assert.equal(afterFailedPatch.structuredContent.title, beforeFailedPatch.structuredContent.title);
 	assert.equal(afterFailedPatch.structuredContent.updated_time, beforeFailedPatch.structuredContent.updated_time);
 	assert.equal(afterFailedPatch.structuredContent.revision_id, beforeFailedPatch.structuredContent.revision_id);
-	const historyAfterFailedPatch = await mcp.call('list_note_revisions', { note_id: patchNoteId });
+	const historyAfterFailedPatch = await mcp.call('list_revisions', { note_ids: [patchNoteId] });
 	assert.equal(historyAfterFailedPatch.isError, false);
 	assert.equal(historyAfterFailedPatch.structuredContent.items.length, revisionCountBeforeFailedPatch);
 	const refreshedOutline = await mcp.call('read_note', { id: patchNoteId, outline: true });
@@ -463,7 +463,7 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	assert.equal(extensionlessRenamedRead.content[1].resource.blob, extensionlessBytes.toString('base64'));
 
 	await until(async () => (await mcp.call('search_notes', { query: marker })).structuredContent.results.some(n => n.id === noteId), 'MCP change not in real FTS');
-	assert.equal((await mcp.call('search_notes', { query: marker, mode: 'semantic' })).structuredContent.semantic.state, 'unavailable');
+	assert.equal((await mcp.call('search_notes', { query: marker, mode: 'hybrid' })).isError, true);
 	t.diagnostic('PASS MCP initialization, revision history/conflicts, maintenance, attachments and FTS through actual encrypted core');
 	await until(() => fs.existsSync(path.join(syncPath, `${noteId}.md`)), 'MCP change did not synchronize autonomously');
 	const synchronized = fs.readFileSync(path.join(syncPath, `${noteId}.md`), 'utf8');
@@ -477,14 +477,14 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	await mcp.close();
 	conf.allowWrites = false; fs.writeFileSync(configFile, JSON.stringify(conf));
 	const reader = new StdioTestClient(configFile); t.after(() => reader.close()); await reader.initialize();
-	assert.equal((await reader.request('tools/list')).tools.length, 19);
-	await assert.rejects(reader.call('create_note', { parentId: notebook.id, title: 'blocked', body: '' }), { rpcCode: -32602 });
-	assert.equal((await reader.call('get_note', { id: noteId, accountId: 'other' })).isError, true);
+	assert.equal((await reader.request('tools/list')).tools.length, 16);
+	await assert.rejects(reader.call('create_note', { notebook_id: notebook.id, title: 'blocked', body: '' }), { rpcCode: -32602 });
+	assert.equal((await reader.call('read_note', { id: noteId, accountId: 'other' })).isError, true);
 	await reader.close(); await stop(daemon); assert.equal(daemon.exitCode, 0);
 	assert.ok(!fs.readFileSync(path.join(profile, 'database.sqlite')).includes(Buffer.from(marker)));
 	const restarted = start(['serve']); await until(() => restarted.out.includes('headless: private API ready'), 'restart API unready');
 	const again = new StdioTestClient(configFile); t.after(() => again.close()); await again.initialize();
-	assert.equal((await again.call('get_note', { id: noteId })).structuredContent.body, `${marker} revised 😀\n${uploaded.structuredContent.markdown_link}`);
+	assert.equal((await again.call('read_note', { id: noteId })).structuredContent.body, `${marker} revised 😀\n${uploaded.structuredContent.markdown_link}`);
 	await again.close(); await stop(restarted); assert.equal(restarted.exitCode, 0);
 	t.diagnostic('PASS read-only enforcement, account-argument rejection and encrypted-core restart persistence');
 });

@@ -10,7 +10,7 @@ export const resourceId = 'e'.repeat(32);
 export const conflictId = 'f'.repeat(32);
 
 const note = {
-	id: noteId, accountId, parent_id: notebookId, title: 'A note', body: 'Body 🔧',
+	id: noteId, accountId, parent_id: '', title: 'A note', body: 'Body 🔧',
 	created_time: 1, updated_time: 2, is_todo: 1, todo_completed: 0,
 	markup_language: 1, encryption_applied: 0, deleted_time: 0, is_locked: 0,
 };
@@ -29,19 +29,17 @@ const sampleArguments = {
 	semantic_search_notes: { query: 'meaning' },
 	grep_notes: { pattern: 'Body', note_ids: [noteId], page: 1, limit: 5 },
 	read_note: { id: noteId },
-	get_note: { id: noteId },
 	create_note: { title: 'Created', notebook_id: notebookId },
 	update_note: { id: noteId, base_revision_id: revisionId, body: 'Updated' },
 	delete_note: { id: noteId },
-	create_notebook: { title: 'Nested', parent_id: notebookId },
+	create_notebook: { title: 'Top-level', parent_id: null },
 	manage_tags: { note_id: noteId, add: ['idea'] },
-	list_revisions: {},
-	list_note_revisions: { note_id: noteId },
+	list_revisions: { note_ids: [noteId] },
 	read_note_revision: { note_id: noteId, revision_id: revisionId },
 	compare_note_revisions: { note_id: noteId, from_revision_id: revisionId },
 	list_conflicts: {},
 	read_conflict: { id: conflictId },
-	update_notebook: { id: notebookId, title: 'Renamed' },
+	update_notebook: { id: notebookId, title: 'Renamed', parent_id: null },
 	delete_notebook: { id: notebookId },
 	create_tag: { title: 'idea' },
 	rename_tag: { id: tagId, title: 'inspiration' },
@@ -72,17 +70,18 @@ export function createOutputSchemaTestSession({ allowWrites = true } = {}) {
 			};
 		},
 		async listAllNotebooks() {
-			return { accountId, notebooks: [{ id: notebookId, title: 'Notes', parent_id: null, note_count: 1 }] };
+			return { accountId, notebooks: [{ id: notebookId, title: 'Notes', parent_id: '', note_count: 1 }] };
 		},
 		async listTags() { return { tags: [{ id: tagId, title: 'idea' }] }; },
 		async listNotes() { return { items: [note], hasMore: false }; },
-		async search({ mode = 'keyword' } = {}) {
-			const hybridFields = mode === 'semantic' || mode === 'hybrid' ? {
+		async search({ mode = 'keyword', notebookId } = {}) {
+			const hybridFields = mode === 'hybrid' ? {
 				provenance: mode, score: 0.875, semanticExcerpt: 'Body 🔧',
 				chunk: { ordinal: 0, start: 0, end: 8, offsetUnit: 'utf8-byte' },
 			} : {};
 			return {
 				accountId, requestedMode: mode, executedMode: mode,
+				...(notebookId === undefined ? {} : { notebookId }),
 				semantic: mode === 'keyword' ? { state: 'unavailable', reason: 'not_implemented' } : { state: 'ready' },
 				items: [{ ...note, body: 'Body 🔧', ...hybridFields }], hasMore: false, total: 1,
 			};
@@ -90,7 +89,7 @@ export function createOutputSchemaTestSession({ allowWrites = true } = {}) {
 		async semanticSearchNotes() {
 			return {
 				items: [{
-					noteId, title: note.title, notebookId,
+					noteId, title: note.title, notebookId: '',
 					chunkIndex: 2, chunkText: 'The complete matching source chunk.', score: 0.87654,
 				}],
 				total: 1,
@@ -117,23 +116,23 @@ export function createOutputSchemaTestSession({ allowWrites = true } = {}) {
 		async createNoteWithRevision(input) {
 			return {
 				...note, id: '2'.repeat(32), title: input.title,
-				parent_id: input.notebook_id ?? input.parentId ?? notebookId,
-				notebook_id: input.notebook_id ?? input.parentId ?? notebookId,
+				parent_id: input.notebook_id,
+				notebook_id: input.notebook_id,
 				body: input.body ?? '', updated_time: 4, revision_id: '2'.repeat(32),
 			};
 		},
 		async deleteNote() { return { id: noteId }; },
-		async createNotebook() { return { id: '3'.repeat(32), title: 'Top-level', parent_id: null }; },
-		async manageTags() { return { note_id: noteId, added: ['idea'], removed: [], tags: ['idea'] }; },
-		async listNoteRevisions() {
-			return { accountId, items: [{ revision_id: revisionId, captured_time: 10, parent_revision_id: null, accountId }], hasMore: false };
+		async createNotebook(args) {
+			if (Object.hasOwn(args, 'parent_id')) throw new Error('Root create must omit the service parent selector');
+			return { id: '3'.repeat(32), title: 'Top-level', parent_id: '' };
 		},
+		async manageTags() { return { note_id: noteId, added: ['idea'], removed: [], tags: ['idea'] }; },
 		async listRevisions({ page = 1, limit = 20 } = {}) {
 			return {
 				accountId, page, limit, hasMore: false,
 				items: [{
 					note_id: noteId, revision_id: revisionId, parent_revision_id: null,
-					captured_time: 10, current_title: note.title, current_notebook_id: notebookId,
+					captured_time: 10, current_title: note.title, current_notebook_id: null,
 				}],
 			};
 		},
@@ -166,7 +165,10 @@ export function createOutputSchemaTestSession({ allowWrites = true } = {}) {
 				original: { id: noteId, status: 'locked' },
 			};
 		},
-		async updateNotebook() { return { id: notebookId, title: 'Renamed', parent_id: '', accountId }; },
+		async updateNotebook(id, changes) {
+			if (changes.parent_id !== '') throw new Error('Expected native root parent');
+			return { id, title: changes.title, parent_id: '', accountId };
+		},
 		async deleteNotebook() { return { id: notebookId, trashed: true, accountId }; },
 		async createTag() { return { id: tagId, title: 'idea', accountId }; },
 		async renameTag() { return { id: tagId, title: 'inspiration', accountId }; },
@@ -181,12 +183,12 @@ export function createOutputSchemaTestSession({ allowWrites = true } = {}) {
 				hasMore: false,
 			};
 		},
-		async restoreNote() { return { accountId, id: noteId, parent_id: notebookId, restored: true }; },
+		async restoreNote() { return { accountId, id: noteId, parent_id: '', restored: true }; },
 		async restoreNotebook() { return { accountId, id: notebookId, parent_id: '', restored: true }; },
 		async listAttachmentNotes() {
 			return {
 				accountId, attachment_id: resourceId,
-				items: [{ id: noteId, title: 'A note', parent_id: notebookId, created_time: 1, updated_time: 2, deleted_time: 0, is_conflict: 0 }],
+				items: [{ id: noteId, title: 'A note', parent_id: '', created_time: 1, updated_time: 2, deleted_time: 0, is_conflict: 0 }],
 				hasMore: false,
 			};
 		},

@@ -147,7 +147,7 @@ test('modern write tool call remains blocked by read-only account permission', a
 
 	const response = await session.handle(modernRequest(1, 'tools/call', {
 		name: 'create_note',
-		arguments: { parentId: 'b'.repeat(32), title: 'test', body: 'body' },
+		arguments: { notebook_id: 'b'.repeat(32), title: 'test', body: 'body' },
 	}));
 	assert.equal(response.result.resultType, 'complete');
 	assert.equal(response.result.isError, true);

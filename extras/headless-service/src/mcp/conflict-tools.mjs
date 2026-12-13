@@ -1,28 +1,11 @@
-import { createHash } from 'node:crypto';
 import { ServiceError } from '../errors.mjs';
 import { embeddedResourcesResult } from './attachment-tools.mjs';
 import { bodyTotalLineCount } from './body-line-count.mjs';
-
-/** MCP schema for native 32-character Joplin IDs. */
-const id = { type: 'string', pattern: '^[a-f0-9]{32}$' };
-/** MCP schema for the existing page-number range. */
-const page = { type: 'integer', minimum: 1, maximum: 1000000, default: 1 };
-/** MCP schema for a page size supported by the headless API. */
-const limit = { type: 'integer', minimum: 1, maximum: 100, default: 20 };
-/** Build closed tool inputs so callers cannot add unrecognized selectors. */
-const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-/** MCP annotations for read-only conflict inspection. */
-const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+import { bodyMetadata, inputObject as object, id, limit, normalizeRootParent, page, readAnnotations, sliceUtf16 } from './primitives.mjs';
 
 /** Return one UTF-16-safe body slice and its continuation metadata. */
 function bodyChunk(text, requestedOffset, requestedLength) {
-	let offset = Math.min(requestedOffset ?? 0, text.length);
-	if (offset > 0 && /[\uDC00-\uDFFF]/.test(text[offset] ?? '')) offset--;
-	let end = requestedLength === undefined || requestedLength === 0
-		? text.length
-		: Math.min(offset + requestedLength, text.length);
-	if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1] ?? '')) end++;
-	const body = text.slice(offset, end);
+	const { body, offset, end } = sliceUtf16(text, requestedOffset ?? 0, requestedLength);
 	const hasMore = end < text.length;
 	return {
 		body,
@@ -31,11 +14,13 @@ function bodyChunk(text, requestedOffset, requestedLength) {
 		body_offset: offset,
 		body_returned_chars: body.length,
 		has_more: hasMore,
-		offset,
-		nextOffset: hasMore ? end : null,
-		totalLength: text.length,
-		offsetUnit: 'utf16-code-unit',
+		next_offset: hasMore ? end : null,
 	};
+}
+
+/** Normalize the root notebook reference on an available conflict note. */
+function normalizeConflictNote(note) {
+	return { ...note, parent_id: normalizeRootParent(note.parent_id) };
 }
 
 /** Keep an unavailable side's status and relation while returning no content. */
@@ -44,17 +29,7 @@ function chunkSide(side, offset, maxChars) {
 	return {
 		id: side.id,
 		status: side.status,
-		note: { ...side.note, ...bodyChunk(side.note.body, offset, maxChars) },
-	};
-}
-
-/** Measure one complete captured body using the note read tools' length conventions. */
-function bodyMetadata(text) {
-	return {
-		body_length: text.length,
-		body_size_bytes: Buffer.byteLength(text, 'utf8'),
-		body_sha256: createHash('sha256').update(text, 'utf8').digest('hex'),
-		body_total_line_count: bodyTotalLineCount(text),
+		note: { ...normalizeConflictNote(side.note), ...bodyChunk(side.note.body, offset, maxChars) },
 	};
 }
 
@@ -63,15 +38,15 @@ function completeSide(side, output, exported) {
 	if (side.status !== 'available' || !side.note) return { value: { id: side.id, status: side.status } };
 	const { body, ...note } = side.note;
 	if (output === 'metadata') {
-		return { value: { id: side.id, status: side.status, note: { ...note, ...bodyMetadata(body) } } };
+		return { value: { id: side.id, status: side.status, note: { ...normalizeConflictNote(note), ...bodyMetadata(body) } } };
 	}
 
 	const { file, resource } = exported;
-	return { value: { id: side.id, status: side.status, note: { ...note, body_total_line_count: bodyTotalLineCount(body), file } }, resource };
+	return { value: { id: side.id, status: side.status, note: { ...normalizeConflictNote(note), body_total_line_count: bodyTotalLineCount(body), file } }, resource };
 }
 
 /** Register the two read-only MCP tools for device-local sync conflicts. */
-export function registerConflictTools(add, service, { getFileResources } = {}) {
+export function registerConflictTools(add, service, { getFileResources, allowWrites = false } = {}) {
 	add('list_conflicts',
 		'List device-local sync conflicts, newest first. Inspect details with read_conflict.',
 		object({
@@ -82,8 +57,9 @@ export function registerConflictTools(add, service, { getFileResources } = {}) {
 		readAnnotations,
 	);
 
+	const readConflictDescription = `Read the conflict copy and linked original note for one sync conflict. Use output=metadata for size/hash or output=file for large bodies.${allowWrites ? ' Read-only snapshot; call read_note on the live note for update_note.base_revision_id.' : ''}`;
 	add('read_conflict',
-		'Read the conflict copy and linked original note for one sync conflict. Use output=metadata for size/hash or output=file for large bodies.',
+		readConflictDescription,
 		object({
 			id: { ...id, description: 'Conflict note id from list_conflicts.' },
 			output: { type: 'string', enum: ['inline', 'file', 'metadata'], default: 'inline', description: 'inline, metadata, or file (non-inline rejects offset/max_chars).' },

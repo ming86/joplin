@@ -107,9 +107,9 @@ test('modern HTTP discovers, lists, reads and saves through the account service 
 	}
 	const read = await exchange(server, call(3, 'read_note', { id: noteId }));
 	assertComplete(read);
-	assert.equal(read.json.result.structuredContent.accountEmail, 'alice@example.test');
+	assert.equal(Object.hasOwn(read.json.result.structuredContent, 'accountEmail'), false);
 	assert.equal(read.json.result.structuredContent.body, 'alice');
-	const saved = await exchange(server, call(4, 'create_note', { parentId: folderId, title: 'Modern HTTP', body: 'Saved once' }));
+	const saved = await exchange(server, call(4, 'create_note', { notebook_id: folderId, title: 'Modern HTTP', body: 'Saved once' }));
 	assertComplete(saved);
 	assert.equal(saved.json.result.isError, false);
 	assert.deepEqual(Object.keys(saved.json.result.structuredContent).sort(), ['body_length', 'body_sha256', 'body_size_bytes', 'body_total_line_count', 'id', 'notebook_id', 'revision_id', 'title', 'updated_time']);
@@ -128,7 +128,7 @@ test('modern HTTP rejects absent or mismatched routing headers before dispatchin
 	let writes = 0;
 	b.createNoteWithRevision = async () => { writes++; return { ...note, notebook_id: note.parent_id, revision_id: '2'.repeat(32) }; };
 	const server = await start(t, b, true);
-	const message = call('write', 'create_note', { parentId: folderId, title: 'Blocked' });
+	const message = call('write', 'create_note', { notebook_id: folderId, title: 'Blocked' });
 	for (const headers of [
 		{ 'MCP-Protocol-Version': undefined },
 		{ 'MCP-Protocol-Version': '2025-11-25' },

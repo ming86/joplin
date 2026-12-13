@@ -139,7 +139,9 @@ test('attachment-reference service checks read permission and forwards account-b
 test('list_attachment_notes registers read-only metadata output with explicit reference scope', async () => {
 	let definition;
 	const referenceToolService = {
-		async listAttachmentNotes(input, signal) { return { accountId: 'alice', attachment_id: attachmentId, items: [], hasMore: false, input, signal }; },
+		async listAttachmentNotes(input, signal) {
+			return { accountId: 'alice', attachment_id: attachmentId, items: [reference(firstNoteId, { parent_id: '' })], hasMore: false, input, signal };
+		},
 	};
 	registerAttachmentReferenceTools((name, description, inputSchema, run, annotations) => {
 		definition = { name, description, inputSchema, run, annotations };
@@ -157,11 +159,11 @@ test('list_attachment_notes registers read-only metadata output with explicit re
 
 	const signal = new AbortController().signal;
 	assert.deepEqual(await definition.run({ id: attachmentId, page: 3 }, signal), {
-		accountId: 'alice', attachment_id: attachmentId, items: [], hasMore: false,
+		accountId: 'alice', attachment_id: attachmentId, items: [reference(firstNoteId, { parent_id: null })], hasMore: false,
 		input: { id: attachmentId, page: 3, limit: 20 }, signal,
 	});
 	const schema = attachmentReferenceOutputSchemas.list_attachment_notes;
-	assert.deepEqual(schema.required, ['attachment_id', 'accountEmail', 'items', 'hasMore']);
-	assert.deepEqual(schema.properties.accountEmail.type, ['string', 'null']);
+	assert.deepEqual(schema.required, ['attachment_id', 'items', 'hasMore']);
+	assert.equal(Object.hasOwn(schema.properties, 'accountEmail'), false);
 	assert.deepEqual(schema.properties.items.items.properties.is_conflict.enum, [0, 1]);
 });

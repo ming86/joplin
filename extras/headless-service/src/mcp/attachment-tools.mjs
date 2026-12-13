@@ -1,31 +1,34 @@
 import { ServiceError } from '../errors.mjs';
 import { readBinaryFile } from './note-file-input.mjs';
+import { id, exactObject, openWorldCreateAnnotations, openWorldUpdateAnnotations, readAnnotations } from './primitives.mjs';
 
-const attachmentId = { type: 'string', pattern: '^[a-f0-9]{32}$' };
-const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-const createAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
-const updateAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 const base64 = '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$';
 const nativeResult = Symbol('attachment_mcp_tool_result');
+/** Raster MIME types that MCP clients can render as inline image content. */
+const rasterImageMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
-/** Identify an MCP result that already has content blocks and must pass through unchanged. */
+/** Identify an MCP result whose file blocks the catalog preserves while projecting metadata. */
 export function isMcpToolResult(value) {
 	return Boolean(value && typeof value === 'object' && value[nativeResult] === true);
 }
 
-/** Build a native MCP result with metadata text followed by embedded resources. */
-export function embeddedResourcesResult(metadata, resourcesArray) {
+/** Mark metadata and the supplied file blocks for pass-through by the tool catalog. */
+function nativeContentResult(metadata, fileBlocks) {
 	const result = {
 		content: [
 			{ type: 'text', text: JSON.stringify(metadata) },
-			...resourcesArray.map(resource => ({ type: 'resource', resource })),
+			...fileBlocks,
 		],
 		structuredContent: metadata,
 		isError: false,
 	};
 	Object.defineProperty(result, nativeResult, { value: true });
 	return result;
+}
+
+/** Build a native MCP result with metadata text followed by embedded resources. */
+export function embeddedResourcesResult(metadata, resourcesArray) {
+	return nativeContentResult(metadata, resourcesArray.map(resource => ({ type: 'resource', resource })));
 }
 
 /** Build a native MCP result with metadata text and one embedded resource. */
@@ -53,15 +56,12 @@ function resourceMime(attachment) {
 }
 
 /** Describe the downloadable binary file reference supplied by the client. */
-const contentFile = {
-	...object({
-		download_url: { type: 'string', minLength: 1, description: 'HTTPS download URL.' },
-		file_id: { type: 'string', minLength: 1, description: 'Client file id.' },
-		mime_type: { type: 'string', description: 'Ignored; use top-level mime.' },
-		file_name: { type: 'string', description: 'Ignored; use top-level filename.' },
-	}, ['download_url', 'file_id']),
-	description: 'Binary file upload for large files (HTTPS download host only; mutually exclusive with content_base64; top-level filename and mime take precedence).',
-};
+const contentFile = exactObject({
+	download_url: { type: 'string', minLength: 1, description: 'HTTPS download URL.' },
+	file_id: { type: 'string', minLength: 1, description: 'Client file id.' },
+	mime_type: { type: 'string', description: 'Ignored; use top-level mime.' },
+	file_name: { type: 'string', description: 'Ignored; use top-level filename.' },
+}, ['download_url', 'file_id'], 'Populated automatically by file-upload hosts; do not supply local paths or invented URLs.');
 
 /** Require one source and reserve its base64 representation before encoding or starting a native write. */
 async function attachmentContent(args, readFile, signal, requestPayload) {
@@ -77,27 +77,32 @@ async function attachmentContent(args, readFile, signal, requestPayload) {
 
 /** Add attachment tools to the caller's fixed catalog, reusing its argument validation and error handling. */
 export function registerAttachmentTools(add, service, { allowWrites = false, readFile = readBinaryFile } = {}) {
-	add('list_note_attachments', 'List attachments linked to a note.', object({
-		note_id: { ...attachmentId, description: 'Note id.' },
+	add('list_note_attachments', 'Given note_id, list attachments linked from that note; use list_attachment_notes for reverse lookup.', exactObject({
+		note_id: { ...id, description: 'Note id.' },
 	}, ['note_id']), async ({ note_id }, signal) => ({
 		note_id,
 		attachments: await service.listNoteAttachments(note_id, signal),
 	}), readAnnotations);
 
-	add('read_attachment', 'Read an attachment by id (from list_note_attachments, create_attachment, or :/id links). Returns metadata and file bytes as an embedded resource.', object({
-		id: { ...attachmentId, description: 'Attachment id.' },
+	const attachmentSources = allowWrites ? 'list_note_attachments, create_attachment, or :/id links' : 'list_note_attachments or :/id links';
+	add('read_attachment', `Read an attachment by id (from ${attachmentSources}). Returns metadata and file bytes as an image block for PNG, JPEG, WebP, or GIF, or as an embedded resource otherwise.`, exactObject({
+		id: { ...id, description: 'Attachment id.' },
 	}, ['id']), async ({ id }, signal, context = {}) => {
-		const attachment = await service.readAttachment(id, signal, context.responsePayload);
+		const { contentBase64, ...attachment } = await service.readAttachment(id, signal, context.responsePayload);
 		const metadata = {
 			...attachment,
 			uri: resourceUri(attachment.id, attachment.filename),
 		};
-		delete metadata.contentBase64;
-		return embeddedResourceResult(metadata, metadata.uri, resourceMime(attachment), attachment.contentBase64);
+		const mimeType = resourceMime(attachment);
+		const normalizedMime = mimeType.split(';', 1)[0].trim().toLowerCase();
+		if (rasterImageMimes.has(normalizedMime)) {
+			return nativeContentResult(metadata, [{ type: 'image', data: contentBase64, mimeType: normalizedMime }]);
+		}
+		return embeddedResourceResult(metadata, metadata.uri, mimeType, contentBase64);
 	}, readAnnotations);
 
 	if (allowWrites) {
-		const createSchema = object({
+		const createSchema = exactObject({
 			filename: { type: 'string', description: 'Pathless filename.', minLength: 1 },
 			content_base64: { type: 'string', description: 'Base64-encoded file bytes.', pattern: base64 },
 			content_file: contentFile,
@@ -116,10 +121,10 @@ export function registerAttachmentTools(add, service, { allowWrites = false, rea
 				filename,
 				markdown_link: markdownLink(filename, attachment.id),
 			};
-		}, createAnnotations, { 'openai/fileParams': ['content_file'] });
+		}, openWorldCreateAnnotations, { 'openai/fileParams': ['content_file'] });
 
-		const updateSchema = object({
-			id: { ...attachmentId, description: 'Attachment id.' },
+		const updateSchema = exactObject({
+			id: { ...id, description: 'Attachment id.' },
 			title: { type: 'string', description: 'Display title (overrides filename).' },
 			filename: { type: 'string', description: 'Pathless filename (updates title and extension unless title is set).', minLength: 1 },
 			mime: { type: 'string', description: 'MIME type.' },
@@ -141,6 +146,6 @@ export function registerAttachmentTools(add, service, { allowWrites = false, rea
 					...(mime === undefined ? {} : { mime }),
 					...(contentBase64 === undefined ? {} : { contentBase64 }),
 				}, signal);
-			}, updateAnnotations, { 'openai/fileParams': ['content_file'] });
+			}, openWorldUpdateAnnotations, { 'openai/fileParams': ['content_file'] });
 	}
 }

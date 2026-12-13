@@ -55,7 +55,7 @@ test('launched web entry shares account with stdio MCP; metadata reads, preview,
 		res.writeHead(404); res.end('{}');
 	});
 	conf = await config(t, baseUrl); const client = new StdioTestClient(conf.filename, entry); t.after(() => client.close());
-	await client.initialize(); assert.equal((await client.request('tools/list')).tools.length, 32);
+	await client.initialize(); assert.equal((await client.request('tools/list')).tools.length, 29);
 	const login = await fetch(conf.origin + '/api/login', { method: 'POST', headers: { Origin: conf.origin, 'X-Joplin-Web': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ token: conf.webToken }) });
 	assert.equal(login.status, 200); const cookie = login.headers.get('set-cookie').split(';')[0]; await login.json();
 	const headers = { Origin: conf.origin, 'X-Joplin-Web': '1', 'Content-Type': 'application/json', Cookie: cookie };
@@ -64,7 +64,7 @@ test('launched web entry shares account with stdio MCP; metadata reads, preview,
 	const save = await fetch(conf.origin+'/api/write', { method: 'POST', headers, body: JSON.stringify(input) }); assert.equal(save.status, 200); const result = await save.json();
 	assert.equal(result.note.body, input.body); assert.deepEqual(writes, ['POST', 'PUT']);
 	assert.doesNotMatch(result.preview, /<img/); assert.match(result.preview, /<h1>Heading/);
-	const same = await client.call('get_note', { id: result.note.id }); assert.equal(same.structuredContent.body, input.body);
+	const same = await client.call('read_note', { id: result.note.id }); assert.equal(same.structuredContent.body, input.body);
 	const page = await fetch(conf.origin+'/'); assert.ok(page.headers.get('content-security-policy').includes(`'sha256-${createHash('sha256').update(PREVIEW_STYLE).digest('base64')}'`)); await page.text();
 	assert.match(client.stderr, /web: ready/); assert.doesNotMatch(client.stderr, new RegExp(conf.token+'|'+conf.webToken));
 	await client.close(); assert.equal(client.child.exitCode, 0);

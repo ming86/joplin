@@ -1,34 +1,42 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-	accountId, noteId, notebookId, revisionId, tagId, resourceId, conflictId,
+	accountId, noteId, notebookId, revisionId, resourceId,
 	createOutputSchemaTestSession, callOutputSchemaSamples,
 } from './output-schema-fixtures.mjs';
 
-test('every enabled catalog tool publishes an output schema without changing input schemas or annotations', async () => {
+test('every enabled tool publishes a structured result schema with identity limited to status', async () => {
 	const readonlySession = createOutputSchemaTestSession({ allowWrites: false });
 	const writableSession = createOutputSchemaTestSession({ allowWrites: true });
 	try {
 		const readonly = await callOutputSchemaSamples(readonlySession);
 		const writable = await callOutputSchemaSamples(writableSession);
-		assert.equal(readonly.tools.length, 19);
-		assert.equal(writable.tools.length, 32);
+		assert.equal(readonly.tools.length, 17);
+		assert.equal(writable.tools.length, 30);
 		const writableByName = new Map(writable.tools.map(tool => [tool.name, tool]));
 		for (const tool of writable.tools) {
+			const result = writable.results.get(tool.name);
+			assert.equal(result.isError, false, `${tool.name} sample succeeds: ${result.content[0].text}`);
 			assert.ok(tool.title, `${tool.name} has a title`);
 			assert.ok(tool.outputSchema, `${tool.name} has an output schema`);
 			assert.equal(tool.outputSchema.type, 'object', `${tool.name} success schema is an object`);
 			assert.ok(Object.keys(tool.outputSchema.properties ?? {}).length > 0, `${tool.name} success schema has fields`);
 			assert.ok(tool.outputSchema.required?.length > 0, `${tool.name} success schema requires fields`);
+			if (tool.name !== 'get_status') {
+				for (const field of ['accountId', 'accountEmail']) {
+					assert.equal(Object.hasOwn(tool.outputSchema.properties, field), false, `${tool.name} schema omits ${field}`);
+					assert.equal(Object.hasOwn(result.structuredContent, field), false, `${tool.name} result omits ${field}`);
+				}
+			}
 		}
 		for (const tool of readonly.tools) {
 			const counterpart = writableByName.get(tool.name);
-			assert.deepEqual(counterpart.inputSchema, tool.inputSchema, `${tool.name} input schema is unchanged`);
-			assert.deepEqual(counterpart.annotations, tool.annotations, `${tool.name} annotations are unchanged`);
-			assert.deepEqual(counterpart.outputSchema, tool.outputSchema, `${tool.name} output is protocol-era independent`);
+			assert.deepEqual(counterpart.inputSchema, tool.inputSchema, `${tool.name} input schema matches across write settings`);
+			assert.deepEqual(counterpart.annotations, tool.annotations, `${tool.name} annotations match across write settings`);
+			assert.deepEqual(counterpart.outputSchema, tool.outputSchema, `${tool.name} output schema matches across write settings`);
 		}
-		assert.equal(readonly.results.size, 19);
-		assert.equal(writable.results.size, 32);
+		assert.equal(readonly.results.size, 17);
+		assert.equal(writable.results.size, 30);
 		for (const name of ['grep_notes', 'list_trash', 'list_attachment_notes']) assert.ok(readonly.results.has(name), `${name} is sampled in read-only mode`);
 		for (const name of ['restore_note', 'restore_notebook']) assert.ok(!readonly.results.has(name), `${name} is omitted in read-only mode`);
 		const listNotebooks = writableByName.get('list_notebooks');
@@ -49,25 +57,17 @@ test('every enabled catalog tool publishes an output schema without changing inp
 		]);
 		assert.deepEqual(updateNote.required, ['id', 'updated_time', 'revision_id', 'previous_revision_id', 'changed']);
 		assert.equal(updateNote.additionalProperties, false);
-		assert.deepEqual(updateNote.anyOf, [
-			{ not: { anyOf: [{ required: ['body_length'] }, { required: ['body_size_bytes'] }, { required: ['body_sha256'] }, { required: ['body_total_line_count'] }] } },
-			{ required: ['body_length', 'body_size_bytes', 'body_sha256', 'body_total_line_count'] },
-		]);
+		assert.equal(updateNote.anyOf, undefined);
 		assert.match(updateNote.properties.body_length.description, /any body operation/);
 		assert.equal(updateNote.properties.body_total_line_count.type, 'integer');
 		assert.equal(updateNote.properties.body_total_line_count.minimum, 1);
-		for (const name of ['list_trash', 'list_attachment_notes', 'restore_note', 'restore_notebook']) {
-			const schema = writableByName.get(name).outputSchema;
-			assert.ok(schema.required.includes('accountEmail'), `${name} exposes the authenticated identity`);
-			assert.equal(Object.hasOwn(schema.properties, 'accountId'), false, `${name} hides the internal account id`);
-		}
 	} finally {
 		readonlySession.close();
 		writableSession.close();
 	}
 });
 
-test('tool output samples preserve aliases, nullable history, semantic chunks, and attachment resource bytes', async () => {
+test('tool output samples preserve nullable history, semantic chunks, and attachment image bytes', async () => {
 	const session = createOutputSchemaTestSession();
 	try {
 		const { tools, results, errorSamples } = await callOutputSchemaSamples(session);
@@ -91,18 +91,28 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		assert.equal(timingSchema.properties.startTime.maximum, Number.MAX_SAFE_INTEGER);
 		assert.deepEqual(timingSchema.properties.completedTime.type, ['integer', 'null']);
 		const modernRead = results.get('read_note').structuredContent;
-		const legacyRead = results.get('get_note').structuredContent;
 		assert.equal(typeof modernRead.is_todo, 'boolean');
 		assert.equal(typeof modernRead.todo_completed, 'boolean');
-		assert.equal(typeof legacyRead.is_todo, 'number');
-		assert.equal(typeof legacyRead.todo_completed, 'number');
+		assert.equal(modernRead.todo_completed_time, 0);
+		assert.equal(modernRead.parent_id, null);
+		assert.equal(modernRead.notebook_id, null);
 		assert.equal(schemas.get('read_note').properties.is_todo.type, 'boolean');
-		assert.equal(schemas.get('get_note').properties.is_todo.type, 'integer');
-		assert.deepEqual(schemas.get('read_note').properties.nextOffset.type, ['integer', 'null']);
+		assert.equal(schemas.has('get_note'), false);
+		assert.deepEqual(schemas.get('read_note').properties.next_offset.type, ['integer', 'null']);
 
 		const notebooks = results.get('list_notebooks').structuredContent;
 		assert.deepEqual(Object.keys(notebooks), ['notebooks']);
+		assert.equal(notebooks.notebooks[0].parent_id, null);
 		assert.deepEqual(Object.keys(schemas.get('list_notebooks').properties), ['notebooks']);
+		assert.equal(results.get('create_notebook').structuredContent.parent_id, null);
+		assert.equal(results.get('update_notebook').structuredContent.parent_id, null);
+		const listRow = results.get('list_notes').structuredContent.items[0];
+		assert.equal(listRow.parent_id, null);
+		assert.equal(listRow.body_length, 'Body 🔧'.length);
+		for (const field of ['encryption_applied', 'deleted_time', 'is_locked']) {
+			assert.equal(Object.hasOwn(listRow, field), false);
+			assert.equal(Object.hasOwn(modernRead, field), false);
+		}
 		const created = results.get('create_note').structuredContent;
 		assert.deepEqual(Object.keys(created).sort(), [
 			'body_length', 'body_sha256', 'body_size_bytes', 'body_total_line_count',
@@ -116,14 +126,18 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		]);
 		assert.equal(Object.hasOwn(updated, 'body'), false);
 		const trash = results.get('list_trash').structuredContent;
-		assert.equal(trash.accountEmail, 'alice@example.test');
 		assert.deepEqual(trash.items.map(item => item.type), ['note', 'notebook']);
-		assert.deepEqual(Object.keys(results.get('restore_note').structuredContent).sort(), ['accountEmail', 'id', 'parent_id', 'restored']);
-		assert.deepEqual(Object.keys(results.get('restore_notebook').structuredContent).sort(), ['accountEmail', 'id', 'parent_id', 'restored']);
+		assert.equal(trash.items[1].parent_id, null);
+		assert.deepEqual(results.get('restore_note').structuredContent, { id: noteId, parent_id: null, restored: true });
+		assert.deepEqual(results.get('restore_notebook').structuredContent, { id: notebookId, parent_id: null, restored: true });
 		const references = results.get('list_attachment_notes').structuredContent;
-		assert.equal(references.accountEmail, 'alice@example.test');
+		assert.equal(references.items[0].parent_id, null);
 		assert.equal(references.attachment_id, resourceId);
 		assert.deepEqual(Object.keys(references.items[0]).sort(), ['created_time', 'deleted_time', 'id', 'is_conflict', 'parent_id', 'title', 'updated_time']);
+
+		const linkedAttachments = results.get('list_note_attachments').structuredContent.attachments;
+		assert.equal(linkedAttachments[0].id, resourceId);
+		assert.equal(Object.hasOwn(linkedAttachments[0], 'accountId'), false);
 
 		const keywordSearch = results.get('search_notes').structuredContent;
 		assert.equal(Object.hasOwn(keywordSearch, 'items'), false);
@@ -132,13 +146,14 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		assert.equal(keywordSearch.semantic.state, 'unavailable');
 		assert.equal(keywordSearch.hasMore, false);
 		assert.equal(keywordSearch.total, 1);
-		assert.deepEqual(Object.keys(keywordSearch.results[0]).sort(), ['id', 'notebook_id', 'snippet', 'title', 'updated_time']);
+		assert.deepEqual(Object.keys(keywordSearch.results[0]).sort(), ['body_length', 'id', 'notebook_id', 'snippet', 'title', 'updated_time']);
 		assert.equal(keywordSearch.results[0].id, noteId);
 		assert.equal(keywordSearch.results[0].snippet, 'Body 🔧');
+		assert.equal(keywordSearch.results[0].notebook_id, null);
+		assert.equal(keywordSearch.results[0].body_length, 'Body 🔧'.length);
 		assert.equal(Object.hasOwn(schemas.get('search_notes').properties, 'items'), false);
 		for (const field of ['results', 'total', 'hasMore', 'requestedMode', 'executedMode', 'semantic']) assert.ok(schemas.get('search_notes').properties[field], field);
 		const grep = results.get('grep_notes').structuredContent;
-		assert.equal(grep.accountEmail, 'alice@example.test');
 		assert.equal(Object.hasOwn(grep, 'accountId'), false);
 		assert.equal(grep.items[0].note_id, noteId);
 		assert.equal(Object.hasOwn(grep.items[0], 'accountId'), false);
@@ -149,32 +164,32 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		assert.deepEqual(grep.items[0].context_after, []);
 		const hybridResponse = await session.handle({
 			jsonrpc: '2.0', id: 200, method: 'tools/call',
-			params: { name: 'search_notes', arguments: { query: 'Body', mode: 'hybrid' } },
+			params: { name: 'search_notes', arguments: { query: 'Body', mode: 'hybrid', notebook_id: notebookId } },
 		});
 		const hybridSearch = hybridResponse.result.structuredContent;
 		assert.equal(Object.hasOwn(hybridSearch, 'items'), false);
 		assert.equal(hybridSearch.requestedMode, 'hybrid');
 		assert.equal(hybridSearch.executedMode, 'hybrid');
 		assert.equal(hybridSearch.semantic.state, 'ready');
-		assert.deepEqual(Object.keys(hybridSearch.results[0]).sort(), ['chunk', 'id', 'notebook_id', 'provenance', 'score', 'semanticExcerpt', 'snippet', 'title', 'updated_time']);
+		assert.equal(hybridSearch.notebook_id, notebookId);
+		assert.equal(Object.hasOwn(hybridSearch, 'notebookId'), false);
+		assert.deepEqual(Object.keys(hybridSearch.results[0]).sort(), ['body_length', 'chunk', 'id', 'notebook_id', 'provenance', 'score', 'semanticExcerpt', 'snippet', 'title', 'updated_time']);
 		assert.equal(hybridSearch.results[0].provenance, 'hybrid');
 		assert.equal(hybridSearch.results[0].score, 0.875);
 		assert.equal(hybridSearch.results[0].chunk.offsetUnit, 'utf8-byte');
 		const searchRowSchema = schemas.get('search_notes').properties.results.items;
 		for (const field of ['score', 'provenance', 'semanticExcerpt', 'chunk']) assert.ok(searchRowSchema.properties[field], field);
 
-		const revisionList = results.get('list_note_revisions').structuredContent;
-		assert.equal(revisionList.items[0].parent_revision_id, null);
-		const revisionSchema = schemas.get('list_note_revisions').properties.items.items.properties.parent_revision_id;
-		assert.deepEqual(revisionSchema.type, ['string', 'null']);
+		assert.equal(schemas.has('list_note_revisions'), false);
 		const combinedRevisions = results.get('list_revisions').structuredContent;
-		assert.deepEqual(Object.keys(combinedRevisions).sort(), ['accountEmail', 'hasMore', 'items', 'limit', 'page']);
+		assert.deepEqual(Object.keys(combinedRevisions).sort(), ['hasMore', 'items', 'limit', 'page']);
 		assert.deepEqual(Object.keys(combinedRevisions.items[0]).sort(), [
 			'captured_time', 'current_notebook_id', 'current_title', 'note_id', 'parent_revision_id', 'revision_id',
 		]);
-		assert.equal(combinedRevisions.accountEmail, 'alice@example.test');
+		assert.equal(combinedRevisions.items[0].parent_revision_id, null);
+		assert.equal(combinedRevisions.items[0].current_notebook_id, null);
 		const combinedRevisionSchema = schemas.get('list_revisions');
-		assert.deepEqual(combinedRevisionSchema.required, ['accountEmail', 'items', 'page', 'limit', 'hasMore']);
+		assert.deepEqual(combinedRevisionSchema.required, ['items', 'page', 'limit', 'hasMore']);
 		assert.equal(combinedRevisionSchema.properties.items.items.additionalProperties, false);
 		assert.equal(Object.hasOwn(combinedRevisionSchema.properties.items.items.properties, 'accountId'), false);
 		assert.match(combinedRevisionSchema.properties.items.items.properties.captured_time.description, /item_updated_time/);
@@ -183,19 +198,20 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		assert.equal(comparison.metadata_changes[0].from.present, true);
 		assert.equal(comparison.metadata_changes[0].to.present, false);
 		const metadataChange = schemas.get('compare_note_revisions').properties.metadata_changes.items.properties.from;
-		assert.equal(metadataChange.oneOf.length, 2);
+		assert.deepEqual(metadataChange.required, ['present']);
+		assert.deepEqual(Object.keys(metadataChange.properties), ['present', 'value']);
 
 		const conflict = results.get('read_conflict').structuredContent;
 		assert.equal(conflict.conflict.status, 'available');
 		assert.equal(conflict.original.status, 'locked');
 		assert.equal(Object.hasOwn(conflict.original, 'note'), false);
-		assert.equal(schemas.get('read_conflict').properties.original.oneOf.some(side => side.properties.status.const === 'locked'), true);
+		assert.deepEqual(schemas.get('read_conflict').properties.original.properties.status.enum, ['available', 'missing', 'trashed', 'encrypted', 'locked', 'unlinked']);
 
 		const semanticChunks = results.get('semantic_search_notes');
 		assert.equal(semanticChunks.isError, false);
 		assert.deepEqual(semanticChunks.structuredContent, {
 			results: [{
-				note_id: noteId, title: 'A note', notebook_id: notebookId,
+				note_id: noteId, title: 'A note', notebook_id: null,
 				chunk_index: 2, chunk_text: 'The complete matching source chunk.', score: 0.877,
 			}],
 			total: 1,
@@ -220,11 +236,11 @@ test('tool output samples preserve aliases, nullable history, semantic chunks, a
 		const readAttachment = results.get('read_attachment');
 		assert.equal(readAttachment.isError, false);
 		assert.equal(readAttachment.structuredContent.filename, 'diagram.png');
+		assert.equal(readAttachment.structuredContent.uri, `joplin-resource://${resourceId}/diagram.png`);
 		assert.equal(Object.hasOwn(readAttachment.structuredContent, 'contentBase64'), false);
 		assert.equal(schemas.get('read_attachment').properties.contentBase64, undefined);
 		assert.deepEqual(readAttachment.content[1], {
-			type: 'resource',
-			resource: { uri: `joplin-resource://${resourceId}/diagram.png`, mimeType: 'image/png', blob: 'AQI=' },
+			type: 'image', mimeType: 'image/png', data: 'AQI=',
 		});
 	} finally {
 		session.close();

@@ -52,7 +52,7 @@ function assertToolError(result, code) {
 	assert.equal(toolError(result).code, code);
 }
 
-test('Desktop read tools expose rich metadata and return full bodies by default with UTF-16-safe slices', async () => {
+test('MCP read tools expose rich metadata and return full bodies by default with UTF-16-safe slices', async () => {
 	const b = backend();
 	const body = `${'a'.repeat(69999)}😀tail`;
 	b.getNote = async () => ({ ...note, body, is_todo: 1, todo_completed: 1234 });
@@ -66,6 +66,7 @@ test('Desktop read tools expose rich metadata and return full bodies by default 
 		assert.deepEqual(result.tags, ['Work', 'Pinned']);
 		assert.equal(result.is_todo, true);
 		assert.equal(result.todo_completed, true);
+		assert.equal(result.todo_completed_time, 1234);
 		assert.equal(result.created_time, note.created_time);
 		assert.equal(result.updated_time, note.updated_time);
 		assert.equal(result.body_length, body.length);
@@ -73,7 +74,7 @@ test('Desktop read tools expose rich metadata and return full bodies by default 
 		assert.equal(result.body, body, 'the default read returns the full remaining body');
 		assert.equal(result.body_returned_chars, body.length);
 		assert.equal(result.has_more, false);
-		assert.equal(result.nextOffset, null);
+		assert.equal(result.next_offset, null);
 		assert.equal(result.body.endsWith('tail'), true);
 		const zeroLength = (await invoke(session, 'read_note', { id: noteId, max_chars: 0 }, 3)).structuredContent;
 		assert.equal(zeroLength.body, body, 'max_chars: 0 returns the full remaining body');
@@ -82,11 +83,7 @@ test('Desktop read tools expose rich metadata and return full bodies by default 
 		assert.equal(positiveLength.body_returned_chars, 70001, 'one extra code unit completes the surrogate pair');
 		assert.equal(positiveLength.body.endsWith('😀'), true);
 		assert.equal(positiveLength.has_more, true);
-		assert.equal(positiveLength.nextOffset, 70001);
-
-		const legacy = (await invoke(session, 'get_note', { id: noteId, offset: 0, length: 70000 }, 5)).structuredContent;
-		assert.equal(legacy.body.length, 70001, 'the positive legacy length alias has no former 65536 ceiling');
-		assert.equal(legacy.notebook_title, 'Research');
+		assert.equal(positiveLength.next_offset, 70001);
 
 		const largeOffset = (await invoke(session, 'read_note', { id: noteId, offset: 128 * 1024 * 1024 + 1 }, 6)).structuredContent;
 		assert.equal(largeOffset.body, '');
@@ -221,7 +218,7 @@ test('MCP note, search, and tag fields accept values beyond the former arbitrary
 		const searchResult = await invoke(session, 'search_notes', { query }, 4);
 		assert.equal(searchResult.isError, false);
 		assert.equal(Object.hasOwn(searchResult.structuredContent, 'items'), false);
-		assert.deepEqual(Object.keys(searchResult.structuredContent.results[0]).sort(), ['id', 'notebook_id', 'snippet', 'title', 'updated_time']);
+		assert.deepEqual(Object.keys(searchResult.structuredContent.results[0]).sort(), ['body_length', 'id', 'notebook_id', 'snippet', 'title', 'updated_time']);
 		assert.equal(searchResult.structuredContent.results[0].id, note.id);
 		assert.equal(searchResult.structuredContent.total, 1);
 		assert.equal(searched, query);
@@ -346,10 +343,10 @@ test('MCP write catalog carries mutation annotations and rejects unsafe note sta
 	try {
 		const tools = (await readonly.handle(request(2, 'tools/list'))).result.tools;
 		const names = new Set(tools.map(tool => tool.name));
-		for (const name of ['get_status', 'list_notebooks', 'list_notes', 'search_notes', 'semantic_search_notes', 'grep_notes', 'read_note', 'get_note', 'list_tags', 'list_trash', 'list_attachment_notes']) assert.ok(names.has(name), name);
+		for (const name of ['get_status', 'list_notebooks', 'list_notes', 'search_notes', 'semantic_search_notes', 'grep_notes', 'read_note', 'list_tags', 'list_trash', 'list_attachment_notes']) assert.ok(names.has(name), name);
 		for (const name of ['create_note', 'update_note', 'delete_note', 'create_notebook', 'manage_tags', 'update_notebook', 'delete_notebook', 'create_tag', 'rename_tag', 'create_attachment', 'update_attachment', 'restore_note', 'restore_notebook']) assert.ok(!names.has(name), name);
-		for (const name of ['list_revisions', 'list_note_revisions', 'read_note_revision', 'compare_note_revisions', 'list_conflicts', 'read_conflict', 'list_note_attachments', 'read_attachment']) assert.ok(names.has(name), name);
-		assert.equal(tools.length, 19);
+		for (const name of ['list_revisions', 'read_note_revision', 'compare_note_revisions', 'list_conflicts', 'read_conflict', 'list_note_attachments', 'read_attachment']) assert.ok(names.has(name), name);
+		assert.equal(tools.length, 17);
 	} finally { readonly.close(); }
 
 	const writable = createSession();
@@ -357,7 +354,7 @@ test('MCP write catalog carries mutation annotations and rejects unsafe note sta
 	try {
 		const tools = (await writable.handle(request(2, 'tools/list'))).result.tools;
 		const byName = new Map(tools.map(tool => [tool.name, tool]));
-		assert.equal(tools.length, 32);
+		assert.equal(tools.length, 30);
 		for (const name of ['grep_notes', 'list_trash', 'list_attachment_notes', 'restore_note', 'restore_notebook']) assert.ok(byName.has(name), name);
 		assert.deepEqual(byName.get('update_note').inputSchema.required, ['id', 'base_revision_id']);
 		assert.equal(byName.get('update_note').annotations.destructiveHint, true);
@@ -396,47 +393,49 @@ test('restore tools route each identifier to the matching native backend operati
 		assert.equal(noteResult.isError, false);
 		assert.equal(notebookResult.isError, false);
 		assert.deepEqual(routed, [['note', noteId], ['notebook', folderId]]);
-		assert.deepEqual(Object.keys(noteResult.structuredContent).sort(), ['accountEmail', 'id', 'parent_id', 'restored']);
-		assert.deepEqual(Object.keys(notebookResult.structuredContent).sort(), ['accountEmail', 'id', 'parent_id', 'restored']);
+		assert.deepEqual(Object.keys(noteResult.structuredContent).sort(), ['id', 'parent_id', 'restored']);
+		assert.deepEqual(Object.keys(notebookResult.structuredContent).sort(), ['id', 'parent_id', 'restored']);
+		assert.equal(notebookResult.structuredContent.parent_id, null);
 
 		const trash = (await invoke(session, 'list_trash', {}, 4)).structuredContent;
-		assert.equal(trash.accountEmail, 'alice@example.test');
+		assert.equal(Object.hasOwn(trash, 'accountEmail'), false);
 		assert.equal(Object.hasOwn(trash, 'accountId'), false);
 		assert.equal(trash.items[0].type, 'note');
 		const references = (await invoke(session, 'list_attachment_notes', { id: 'e'.repeat(32) }, 5)).structuredContent;
-		assert.equal(references.accountEmail, 'alice@example.test');
+		assert.equal(Object.hasOwn(references, 'accountEmail'), false);
 		assert.equal(Object.hasOwn(references, 'accountId'), false);
 		assert.equal(references.attachment_id, 'e'.repeat(32));
 	} finally { session.close(); }
 });
 
-test('the MCP catalog requires a note revision and preserves embedded attachment content blocks', async () => {
+test('the MCP catalog requires a note revision and renders raster attachments as native images', async () => {
 	const resourceId = '9'.repeat(32);
 	const contentBase64 = 'AAECAw==';
 	const b = backend();
 	let reads = 0;
-	b.readAttachment = async id => {
+	let mime;
+	b.getAttachment = async id => ({
+		id,
+		title: 'diagram',
+		filename: 'diagram.png',
+		mime,
+		file_extension: 'png',
+		size: 4,
+		created_time: 10,
+		updated_time: 11,
+		encryption_applied: 0,
+		encryption_blob_encrypted: 0,
+		is_locked: 0,
+	});
+	b.readAttachment = async (id, signal) => {
 		reads++;
-		return {
-			id,
-			title: 'diagram',
-			filename: 'diagram.png',
-			mime: 'image/png',
-			file_extension: 'png',
-			size: 4,
-			created_time: 10,
-			updated_time: 11,
-			encryption_applied: 0,
-			encryption_blob_encrypted: 0,
-			is_locked: 0,
-			contentBase64,
-		};
+		return { ...await b.getAttachment(id, signal), contentBase64 };
 	};
 	const session = createSession(b);
 	await ready(session);
 	try {
 		const tools = (await session.handle(request(2, 'tools/list'))).result.tools;
-		assert.equal(tools.length, 32);
+		assert.equal(tools.length, 30);
 		const readSchema = tools.find(tool => tool.name === 'read_note').inputSchema;
 		const updateTool = tools.find(tool => tool.name === 'update_note');
 		const updateSchema = updateTool.inputSchema;
@@ -444,7 +443,7 @@ test('the MCP catalog requires a note revision and preserves embedded attachment
 		assert.deepEqual(updateSchema.required, ['id', 'base_revision_id']);
 		assert.ok(updateSchema.properties.base_revision_id);
 		assert.equal(updateSchema.properties.base_revision_id.pattern, '^[a-f0-9]{32}$');
-		assert.match(updateSchema.properties.body.description, /Full replacement body/);
+		assert.match(updateSchema.properties.body.description, /Replaces the entire note body/);
 		assert.match(updateTool.description, /replace_text.*body_patch.*body.*body_file/);
 
 		const missingRevision = await invoke(session, 'update_note', { id: noteId, title: 'No base revision' }, 3);
@@ -453,20 +452,30 @@ test('the MCP catalog requires a note revision and preserves embedded attachment
 
 		const read = await invoke(session, 'read_note', { id: noteId }, 4);
 		assert.equal(read.structuredContent.revision_id, initialRevisionId);
-		const attachment = await invoke(session, 'read_attachment', { id: resourceId }, 5);
-		assert.equal(attachment.isError, false);
-		assert.equal(attachment.structuredContent.uri, `joplin-resource://${resourceId}/diagram.png`);
-		assert.equal(Object.hasOwn(attachment.structuredContent, 'contentBase64'), false);
-		assert.deepEqual(attachment.content[1], {
-			type: 'resource',
-			resource: {
-				uri: `joplin-resource://${resourceId}/diagram.png`,
-				mimeType: 'image/png',
-				blob: contentBase64,
-			},
-		});
-		assert.equal(attachment.content[0].text.includes(contentBase64), false);
-		assert.equal(reads, 1);
+		for (const [storedMime, rasterMime] of [
+			[' Image/PNG ; charset=utf-8', 'image/png'],
+			['image/jpeg', 'image/jpeg'],
+			['image/webp', 'image/webp'],
+			['image/gif', 'image/gif'],
+			['image/svg+xml', null],
+			['application/octet-stream', null],
+		]) {
+			mime = storedMime;
+			const attachment = await invoke(session, 'read_attachment', { id: resourceId }, 5);
+			assert.equal(attachment.isError, false);
+			const { uri } = attachment.structuredContent;
+			assert.equal(uri, `joplin-resource://${resourceId}/diagram.png`);
+			assert.equal(Object.hasOwn(attachment.structuredContent, 'contentBase64'), false);
+			assert.equal(Object.hasOwn(attachment.structuredContent, 'accountId'), false);
+			assert.deepEqual(JSON.parse(attachment.content[0].text), attachment.structuredContent);
+			assert.equal(attachment.content[0].text.includes(contentBase64), false);
+			assert.deepEqual(attachment.content[1], rasterMime
+				? { type: 'image', data: contentBase64, mimeType: rasterMime }
+				: { type: 'resource', resource: { uri, mimeType: storedMime, blob: contentBase64 } });
+
+			const resource = await session.handle(request(6, 'resources/read', { uri }));
+			assert.deepEqual(resource.result.contents, [{ uri, mimeType: storedMime, blob: contentBase64 }]);
+		}
 	} finally { session.close(); }
 });
 

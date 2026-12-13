@@ -128,7 +128,7 @@ test('stdio suppresses a cancelled modern tool reply', async () => {
 	};
 	const wire = createWire(createSession(customBackend));
 
-	wire.send(request('slow', 'tools/call', { name: 'get_note', arguments: { id: noteId } }));
+	wire.send(request('slow', 'tools/call', { name: 'read_note', arguments: { id: noteId } }));
 	await started.promise;
 	wire.send({
 		jsonrpc: '2.0',

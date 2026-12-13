@@ -200,7 +200,7 @@ test('HTTP exports a note file that a separate authenticated POST can read', asy
 	assert.equal(metadata.id, noteId);
 	assert.equal(metadata.title, 'Review résumé ✨');
 	assert.equal(metadata.body_total_line_count, 4);
-	assert.equal(metadata.accountEmail, 'alice@example.test');
+	assert.equal(Object.hasOwn(metadata, 'accountEmail'), false);
 	assert.equal(metadata.revision_id, initialRevisionId);
 	assert.equal(metadata.notebook_id, folderId);
 	assert.equal(metadata.notebook_title, 'alice');
@@ -308,7 +308,7 @@ test('HTTP revision, comparison, and conflict exports share one readable file st
 		assert.equal(response.json.result.resultType, 'complete');
 		const result = response.json.result;
 		const metadata = result.structuredContent;
-		assert.equal(metadata.accountEmail, 'alice@example.test');
+		assert.equal(Object.hasOwn(metadata, 'accountEmail'), false);
 		assert.equal(Object.hasOwn(metadata, 'accountId'), false);
 		assert.deepEqual(JSON.parse(result.content[0].text), metadata);
 		return metadata;

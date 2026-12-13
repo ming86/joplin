@@ -40,11 +40,11 @@ test('tool failures log once with tool and backend diagnostics while retaining t
 	const session = createMcpSession(serviceFor(customBackend), { stateless: true });
 	try {
 		const { value, entries } = await captureLogs(() => session.handle({
-			jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_note', arguments: { id: noteId } },
+			jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_note', arguments: { id: noteId } },
 		}));
 		assert.equal(JSON.parse(value.result.content[0].text).error.code, 'backend_unavailable');
 		const log = parseLog(entries);
-		assert.equal(log.tool, 'get_note');
+		assert.equal(log.tool, 'read_note');
 		assert.equal(log.method, 'GET');
 		assert.equal(log.path, '/notes');
 		assert.equal(log.status, 503);
@@ -59,7 +59,7 @@ test('expected tool validation failures stay quiet', async () => {
 	const session = createMcpSession(serviceFor(customBackend), { stateless: true });
 	try {
 		const { value, entries } = await captureLogs(() => session.handle({
-			jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_note', arguments: { id: noteId } },
+			jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'read_note', arguments: { id: noteId } },
 		}));
 		assert.equal(JSON.parse(value.result.content[0].text).error.code, 'validation_error');
 		assert.equal(entries.length, 0);
@@ -92,11 +92,11 @@ test('session tool-call escapes are logged with tool context and preserve the op
 	});
 	try {
 		const { value, entries } = await captureLogs(() => session.handle({
-			jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_note', arguments: arguments_ },
+			jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'read_note', arguments: arguments_ },
 		}));
 		assert.equal(JSON.parse(value.result.content[0].text).error.code, 'operation_failed');
 		const log = parseLog(entries);
-		assert.equal(log.tool, 'get_note');
+		assert.equal(log.tool, 'read_note');
 		assert.equal(log.operation, 'mcp_tools_call');
 		assert.ok(!JSON.stringify(log).includes('private argument getter'));
 	} finally { session.close(); }

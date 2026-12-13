@@ -64,7 +64,7 @@ export function createMcpSession(service: AccountService, options?: {
     allowWrites?: boolean;
     /** Include attachment write tools when allowWrites also permits writes; defaults to true. */
     allowAttachmentWrites?: boolean;
-    /** Whether semantic search is enabled in the hosting runtime; shapes discovery instructions. */
+    /** Whether semantic search is enabled in the hosting runtime; controls search tools, modes, and discovery instructions. */
     semanticEnabled?: boolean;
     /** Maximum simultaneous tool calls, from 1 through 32. */
     maxConcurrent?: number;

@@ -104,7 +104,7 @@ test('attachment file input schemas publish client file parameters and retain us
 		]);
 		assert.deepEqual(definition.inputSchema.properties.content_file.required, ['download_url', 'file_id']);
 		assert.equal(definition.inputSchema.properties.content_file.additionalProperties, false);
-		assert.match(definition.inputSchema.properties.content_file.description, /Binary file upload/);
+		assert.match(definition.inputSchema.properties.content_file.description, /Populated automatically by file-upload hosts/);
 	}
 	assert.deepEqual(create.inputSchema.required, ['filename']);
 	assert.deepEqual(create.inputSchema.anyOf, [
@@ -140,6 +140,7 @@ test('attachment mutation tools can be omitted while attachment reads and refere
 	const defaultWriteCatalog = createTools({}, { allowWrites: true });
 	assert.equal(defaultWriteCatalog.has('create_attachment'), true, 'the new gate defaults to the current behavior');
 	assert.equal(defaultWriteCatalog.has('update_attachment'), true);
+	assert.match(defaultWriteCatalog.list().find(tool => tool.name === 'read_attachment').description, /create_attachment/);
 	const writeGateAlone = createTools({}, { allowAttachmentWrites: true });
 	assert.equal(writeGateAlone.has('create_attachment'), false, 'attachment writes still require general writes');
 	assert.equal(writeGateAlone.has('update_attachment'), false);
@@ -172,6 +173,7 @@ test('attachment mutation tools can be omitted while attachment reads and refere
 	assert.equal(catalog.has('list_note_attachments'), true);
 	assert.equal(catalog.has('read_attachment'), true);
 	assert.equal(catalog.has('list_attachment_notes'), true);
+	assert.doesNotMatch(definitions.find(tool => tool.name === 'read_attachment').description, /create_attachment/);
 
 	await assert.rejects(
 		catalog.call('create_attachment', { filename: 'upload.bin', content_file: file }),
@@ -190,8 +192,7 @@ test('attachment mutation tools can be omitted while attachment reads and refere
 	});
 	const read = await catalog.call('read_attachment', { id: resourceId });
 	assert.equal(read.isError, false);
-	assert.equal(read.content[1].type, 'resource');
-	assert.equal(read.content[1].resource.blob, 'AQ==');
+	assert.deepEqual(read.content[1], { type: 'image', data: 'AQ==', mimeType: 'image/png' });
 	assert.deepEqual((await catalog.call('list_attachment_notes', { id: resourceId })).structuredContent, { items: [], total: 0 });
 	assert.equal(attachmentLists, 1);
 	assert.equal(attachmentReads, 1);

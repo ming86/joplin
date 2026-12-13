@@ -1,15 +1,6 @@
-/** Build a closed output object for a fixed Trash result shape. */
-const object = (properties, required = Object.keys(properties), description) => ({
-	type: 'object',
-	properties,
-	required,
-	additionalProperties: false,
-	...(description ? { description } : {}),
-});
+import { exactObject, id, nullableId } from './primitives.mjs';
 
-const accountEmail = { type: ['string', 'null'] };
-const id = { type: 'string', pattern: '^[a-f0-9]{32}$' };
-const parentId = { type: 'string', description: 'Parent id ("" for root).' };
+const parentId = { ...nullableId, description: 'Null at root.' };
 const trashItemProperties = {
 	id,
 	type: { type: 'string', enum: ['note', 'notebook'] },
@@ -21,26 +12,23 @@ const trashItemProperties = {
 /** Note rows retain the native conflict flag; notebook rows do not have one. */
 const trashItem = {
 	oneOf: [
-		object({ ...trashItemProperties, type: { type: 'string', const: 'note' }, is_conflict: { type: 'integer', enum: [0, 1] } }),
-		object({ ...trashItemProperties, type: { type: 'string', const: 'notebook' } }),
+		exactObject({ ...trashItemProperties, type: { type: 'string', const: 'note' }, is_conflict: { type: 'integer', enum: [0, 1] } }),
+		exactObject({ ...trashItemProperties, type: { type: 'string', const: 'notebook' } }),
 	],
 };
 
 /** Success output schemas for native Joplin Trash tools. */
 export const trashOutputSchemas = {
-	list_trash: object({
-		accountEmail,
+	list_trash: exactObject({
 		items: { type: 'array', items: trashItem },
 		hasMore: { type: 'boolean' },
 	}),
-	restore_note: object({
-		accountEmail,
+	restore_note: exactObject({
 		id,
 		parent_id: parentId,
 		restored: { type: 'boolean', const: true },
 	}),
-	restore_notebook: object({
-		accountEmail,
+	restore_notebook: exactObject({
 		id,
 		parent_id: parentId,
 		restored: { type: 'boolean', const: true },

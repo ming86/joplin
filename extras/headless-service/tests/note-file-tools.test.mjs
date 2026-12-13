@@ -63,36 +63,44 @@ test('file read preserves exact multi-megabyte UTF-8 body only in its embedded r
 	assert.equal(JSON.stringify(metadata).includes(resource.resource.blob), false);
 });
 
-test('file reads retain alias numeric fields and HTML context, and inline slicing stays unchanged', async t => {
+test('file and inline reads preserve HTML context and UTF-16 coordinates', async t => {
 	const { tools } = fixture(t, { async readNoteWithRevision() { return { ...note, markup_language: 2, body: '<p>🔧HTML</p>' }; } });
-	const file = await tools.call('get_note', { id: noteId, output: 'file' });
-	assert.equal(file.structuredContent.is_todo, 1);
-	assert.equal(file.structuredContent.todo_completed, 0);
+	const file = await tools.call('read_note', { id: noteId, output: 'file' });
+	assert.equal(file.structuredContent.is_todo, true);
+	assert.equal(file.structuredContent.todo_completed, false);
 	assert.match(file.structuredContent.file.filename, /\.html$/);
 	assert.equal(file.content[1].resource.mimeType, 'text/html; charset=utf-8');
 	const inline = await tools.call('read_note', { id: noteId, offset: 3, max_chars: 1 });
 	assert.equal(inline.structuredContent.body, '🔧');
 	assert.equal(inline.structuredContent.body_returned_chars, 2);
-	assert.equal(inline.structuredContent.nextOffset, 5);
+	assert.equal(inline.structuredContent.next_offset, 5);
 	assert.equal(Object.hasOwn(inline.structuredContent, 'file'), false);
 	const defaultRead = await tools.call('read_note', { id: noteId });
 	assert.equal(defaultRead.structuredContent.body, '<p>🔧HTML</p>');
+	assert.equal(defaultRead.structuredContent.next_offset, null);
 	assert.equal(defaultRead.content.length, 1);
 });
 
-test('read_note and get_note report whole-body line counts in every output mode', async t => {
-	const body = 'first\r\nsecond\nthird\rfour\n';
-	let currentBody = body;
-	const { tools } = fixture(t, { async readNoteWithRevision() { return { ...note, body: currentBody }; } });
-	for (const name of ['read_note', 'get_note']) {
-		const inline = await tools.call(name, { id: noteId, offset: 7, max_chars: 2 });
-		assert.equal(inline.structuredContent.body, 'se');
-		assert.equal(inline.structuredContent.body_total_line_count, 5);
-		assert.equal((await tools.call(name, { id: noteId, output: 'metadata' })).structuredContent.body_total_line_count, 5);
-		assert.equal((await tools.call(name, { id: noteId, output: 'file' })).structuredContent.body_total_line_count, 5);
+test('read_note reports whole-body line counts and completion time in every output mode', async t => {
+	const completeTime = 1735689600000;
+	let body = 'first\r\nsecond\nthird\rfour\n';
+	let completed = completeTime;
+	const { tools } = fixture(t, { async readNoteWithRevision() { return { ...note, body, todo_completed: completed }; } });
+	for (const args of [{ offset: 7, max_chars: 2 }, { output: 'metadata' }, { output: 'file' }, { outline: true }]) {
+		const result = await tools.call('read_note', { id: noteId, ...args });
+		assert.equal(result.isError, false);
+		assert.equal(result.structuredContent.body_total_line_count, 5);
+		assert.equal(result.structuredContent.todo_completed, true);
+		assert.equal(result.structuredContent.todo_completed_time, completeTime);
 	}
-	currentBody = '';
-	assert.equal((await tools.call('read_note', { id: noteId, output: 'metadata' })).structuredContent.body_total_line_count, 1);
+	const inline = await tools.call('read_note', { id: noteId, offset: 7, max_chars: 2 });
+	assert.equal(inline.structuredContent.body, 'se');
+	body = '';
+	completed = 0;
+	const empty = (await tools.call('read_note', { id: noteId, output: 'metadata' })).structuredContent;
+	assert.equal(empty.body_total_line_count, 1);
+	assert.equal(empty.todo_completed, false);
+	assert.equal(empty.todo_completed_time, 0);
 });
 
 test('line reads preserve exact separators, report the clamped inclusive range, and use one revision snapshot', async t => {
@@ -111,15 +119,15 @@ test('line reads preserve exact separators, report the clamped inclusive range, 
 	assert.equal(middle.structuredContent.body_offset, 7);
 	assert.equal(middle.structuredContent.body_returned_chars, 5);
 	assert.equal(middle.structuredContent.has_more, true);
-	assert.equal(middle.structuredContent.nextOffset, 12);
+	assert.equal(middle.structuredContent.next_offset, 12);
 	assert.equal(middle.structuredContent.body_total_line_count, 4);
 	assert.equal(middle.structuredContent.revision_id, revisionId);
 
-	const fromEnd = await tools.call('get_note', { id: noteId, end_line: 1 });
+	const fromEnd = await tools.call('read_note', { id: noteId, end_line: 1 });
 	assert.equal(fromEnd.structuredContent.body, 'alpha\r\n');
 	assert.equal(fromEnd.structuredContent.body_start_line, 1);
 	assert.equal(fromEnd.structuredContent.body_end_line, 1);
-	assert.equal(fromEnd.structuredContent.is_todo, 1);
+	assert.equal(fromEnd.structuredContent.is_todo, true);
 
 	const throughEnd = await tools.call('read_note', { id: noteId, start_line: 3 });
 	assert.equal(throughEnd.structuredContent.body, 'gamma\n');
@@ -160,7 +168,6 @@ test('line selectors reject character slicing and reversed ranges before reading
 	for (const selector of [
 		{ start_line: 1, offset: 0 },
 		{ end_line: 1, max_chars: 0 },
-		{ start_line: 2, length: 1 },
 	]) {
 		const result = await tools.call('read_note', { id: noteId, ...selector });
 		assert.equal(toolError(result).code, 'note_slice_conflict');
@@ -176,7 +183,7 @@ test('file mode explicitly rejects every slicing selector before reading the not
 	let reads = 0;
 	const { tools } = fixture(t, { async readNoteWithRevision() { reads++; return note; } });
 	for (const output of ['file', 'metadata']) {
-		for (const selector of [{ offset: 0 }, { max_chars: 0 }, { length: 1 }, { start_line: 1 }, { end_line: 1 }]) {
+		for (const selector of [{ offset: 0 }, { max_chars: 0 }, { start_line: 1 }, { end_line: 1 }]) {
 			const result = await tools.call('read_note', { id: noteId, output, ...selector });
 			assert.equal(result.isError, true);
 			assert.equal(toolError(result).code, 'note_file_slice_conflict');
@@ -192,9 +199,9 @@ test('catalog publishes a fixed file-input object and object output variants', a
 	assert.deepEqual(update._meta, { 'openai/fileParams': ['body_file'] });
 	assert.deepEqual(Object.keys(update.inputSchema.properties.body_file.properties), ['download_url', 'file_id', 'mime_type', 'file_name']);
 	assert.deepEqual(update.inputSchema.properties.body_file.required, ['download_url', 'file_id']);
-	assert.match(update.inputSchema.properties.body_file.description, /UTF-8 replacement file/);
-	assert.match(update.description, /body_patch.*body.*body_file/);
-	assert.match(update.inputSchema.properties.body_patch.description, /final newline/);
+	assert.match(update.inputSchema.properties.body_file.description, /file-upload hosts/);
+	assert.match(update.inputSchema.properties.body.description, /entire note body.*partial slice or section/s);
+	assert.match(update.inputSchema.properties.body_patch.description, /trailing newline/);
 	assert.equal(Object.hasOwn(update.inputSchema.properties, 'prepend'), false);
 	assert.equal(Object.hasOwn(update.inputSchema.properties, 'append'), false);
 	assert.equal(update.inputSchema.type, 'object');
@@ -202,30 +209,22 @@ test('catalog publishes a fixed file-input object and object output variants', a
 	assert.equal(update.inputSchema.additionalProperties, false);
 	assert.equal(update.inputSchema.minProperties, 3);
 	assert.equal(Object.hasOwn(update.inputSchema, 'anyOf'), false);
-	for (const name of ['read_note', 'get_note']) {
-		const definition = tools.list().find(tool => tool.name === name);
-		assert.deepEqual(definition.inputSchema.properties.output.enum, ['inline', 'file', 'metadata']);
-		assert.equal(definition.outputSchema.type, 'object');
-		const success = definition.outputSchema;
-		assert.deepEqual(success.properties.body_start_line.type, ['integer', 'null']);
-		assert.deepEqual(success.properties.body_end_line.type, ['integer', 'null']);
-		assert.equal(success.type, 'object');
-		assert.equal(success.properties.file.type, 'object');
-		const inline = success.anyOf.find(branch => branch.required.includes('body'));
-		const file = success.anyOf.find(branch => branch.required.includes('file'));
-		assert.ok(inline.not.anyOf.some(branch => branch.required.includes('file')));
-		assert.ok(file.not.anyOf.some(branch => branch.required.includes('body')));
-		const value = (await tools.call(name, { id: noteId, output: 'file' })).structuredContent;
-		for (const field of [...success.required, ...file.required]) assert.ok(Object.hasOwn(value, field), field);
-		for (const field of success.properties.file.required) assert.ok(Object.hasOwn(value.file, field), field);
-	}
+	const definition = tools.list().find(tool => tool.name === 'read_note');
+	assert.deepEqual(definition.inputSchema.properties.output.enum, ['inline', 'file', 'metadata']);
+	const success = definition.outputSchema;
+	assert.deepEqual(success.properties.body_start_line.type, ['integer', 'null']);
+	assert.deepEqual(success.properties.body_end_line.type, ['integer', 'null']);
+	assert.deepEqual(success.properties.next_offset.type, ['integer', 'null']);
+	assert.equal(success.type, 'object');
+	assert.equal(success.properties.file.type, 'object');
+	assert.equal(Object.hasOwn(success, 'anyOf'), false);
+	const file = (await tools.call('read_note', { id: noteId, output: 'file' })).structuredContent;
+	for (const field of success.required) assert.ok(Object.hasOwn(file, field), field);
+	for (const field of success.properties.file.required) assert.ok(Object.hasOwn(file.file, field), field);
 	const updateOutput = update.outputSchema;
 	assert.deepEqual(updateOutput.required, ['id', 'updated_time', 'revision_id', 'previous_revision_id', 'changed']);
 	for (const field of ['body_length', 'body_size_bytes', 'body_sha256', 'body_total_line_count']) assert.ok(updateOutput.properties[field], field);
-	assert.deepEqual(updateOutput.anyOf, [
-		{ not: { anyOf: [{ required: ['body_length'] }, { required: ['body_size_bytes'] }, { required: ['body_sha256'] }, { required: ['body_total_line_count'] }] } },
-		{ required: ['body_length', 'body_size_bytes', 'body_sha256', 'body_total_line_count'] },
-	]);
+	assert.equal(Object.hasOwn(updateOutput, 'anyOf'), false);
 	assert.match(updateOutput.properties.body_length.description, /UTF-16/);
 	assert.equal(updateOutput.properties.body_size_bytes.type, 'integer');
 	assert.equal(updateOutput.properties.body_sha256.pattern, '^[a-f0-9]{64}$');
@@ -352,33 +351,38 @@ test('non-file update acknowledgments retain their original compact fields', asy
 	});
 });
 
-test('supported body-mode conflicts never download or save, while body and replace_text remain accepted together', async t => {
+test('every pair of body editing modes is rejected before downloading a file or saving a note', async t => {
 	let downloads = 0;
 	const saves = [];
 	const { tools } = fixture(t, {
 		async updateNoteWithRevision(_id, changes) { saves.push(changes); return note; },
 	}, { readBodyFile: async () => { downloads++; return 'edited'; } });
-	for (const conflict of [{ body: '' }, { replace_text: { find: 'a', replace: 'b' } }]) {
-		const result = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body_file: bodyFile, ...conflict });
-		assert.equal(result.isError, true);
-		assert.equal(toolError(result).code, 'note_file_body_conflict');
-	}
-	for (const conflict of [
-		{ body_file: bodyFile },
-		{ body: 'replacement' },
-		{ replace_text: { find: 'a', replace: 'b' } },
-	]) {
-		const result = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body_patch: bodyPatch, ...conflict });
-		assert.equal(result.isError, true);
-		assert.equal(toolError(result).code, 'note_patch_body_conflict');
-		assert.equal(toolError(result).message, 'body_patch cannot be combined with body_file, body or replace_text. Choose one body-edit mode.');
+	const modes = [
+		['body', ''],
+		['body_file', bodyFile],
+		['body_patch', bodyPatch],
+		['replace_text', { find: 'a', replace: 'b' }],
+	];
+	const identifiers = { id: noteId, base_revision_id: revisionId };
+	for (const [index, [first, firstValue]] of modes.entries()) {
+		for (const [second, secondValue] of modes.slice(index + 1)) {
+			const result = await tools.call('update_note', { ...identifiers, [first]: firstValue, [second]: secondValue });
+			assert.equal(result.isError, true, `${first} + ${second}`);
+			const error = toolError(result);
+			assert.equal(error.code, 'note_body_mode_conflict');
+			assert.match(error.message, /choose one body-edit mode/i);
+		}
 	}
 	assert.equal(downloads, 0);
 	assert.equal(saves.length, 0);
-	const replaceText = { find: 'old passage', replace: 'new passage' };
-	const accepted = await tools.call('update_note', { id: noteId, base_revision_id: revisionId, body: 'rewrite', replace_text: replaceText });
-	assert.equal(accepted.isError, false);
-	assert.deepEqual(saves, [{ base_revision_id: revisionId, body: 'rewrite', replace_text: replaceText }]);
+
+	for (const [mode, value] of modes) {
+		const result = await tools.call('update_note', { ...identifiers, title: 'New title', [mode]: value });
+		assert.equal(result.isError, false, mode);
+		const bodyChange = mode === 'body_file' ? { body: 'edited' } : { [mode]: value };
+		assert.deepEqual(saves.at(-1), { base_revision_id: revisionId, title: 'New title', ...bodyChange });
+	}
+	assert.equal(downloads, 1);
 });
 
 test('body patch failures return fixed safe messages', async t => {
@@ -387,7 +391,6 @@ test('body patch failures return fixed safe messages', async t => {
 		['note_patch_not_found', 'A body_patch source sequence was not found. Read the current source and correct the patch.'],
 		['note_patch_ambiguous', 'A body_patch source sequence is not unique. Add unchanged context to identify one occurrence.'],
 		['note_patch_order', 'body_patch hunks overlap or are out of source order. Combine hunks that share context or reorder them.'],
-		['note_patch_body_conflict', 'body_patch cannot be combined with body_file, body or replace_text. Choose one body-edit mode.'],
 	]);
 	for (const [code, message] of expectedMessages) {
 		const { tools } = fixture(t, {

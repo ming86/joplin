@@ -33,11 +33,11 @@ test('native localhost connection failure retains its cause and emits useful dia
 	assert.equal(error.cause.message, 'fetch failed');
 	assert.equal(error.cause.cause.code, 'ECONNREFUSED');
 	const output = t.mock.method(console, 'error', () => {});
-	assert.equal(logOperationError(error, { tool: 'get_note' }), true);
+	assert.equal(logOperationError(error, { tool: 'read_note' }), true);
 	assert.equal(logOperationError(error, { operation: 'outer_boundary' }), false);
 	assert.equal(output.mock.callCount(), 1);
 	const record = JSON.parse(output.mock.calls[0].arguments[0]);
-	assert.equal(record.tool, 'get_note');
+	assert.equal(record.tool, 'read_note');
 	assert.equal(record.method, 'GET');
 	assert.equal(record.path, 'notes/id');
 	assert.equal(JSON.stringify(record).includes(noteId), false);
@@ -56,7 +56,7 @@ test('malformed JSON preserves the SyntaxError but never logs its response excer
 	assert.equal(error.diagnostics.status, 200);
 	assert.equal(error.diagnostics.stage, 'parse_response');
 	const output = t.mock.method(console, 'error', () => {});
-	logOperationError(error, { tool: 'get_note' });
+	logOperationError(error, { tool: 'read_note' });
 	const line = output.mock.calls[0].arguments[0];
 	assert.equal(line.includes(secret), false);
 	assert.equal(JSON.parse(line).errors[1].message, 'Invalid JSON response');
@@ -179,7 +179,7 @@ test('aggregate network failures retain the individual native connection codes',
 	const original = new TypeError('fetch failed', { cause: connections });
 	const error = new ServiceError('backend_unavailable', false, 'backend_unavailable', { cause: original });
 	const output = t.mock.method(console, 'error', () => {});
-	logOperationError(error, { tool: 'get_note' });
+	logOperationError(error, { tool: 'read_note' });
 	const line = output.mock.calls[0].arguments[0];
 	const record = JSON.parse(line);
 	assert.deepEqual(record.errors.slice(-2).map(item => item.code), ['ECONNREFUSED', 'ENETUNREACH']);

@@ -58,12 +58,12 @@ test('actual SQLCipher Joplin core -> HTTP fixture embeddings -> encrypted seman
 	let client=new StdioTestClient(configFile);t.after(()=>client.close());await client.initialize();
 	await until(async()=> (await client.call('get_status')).structuredContent.semantic.state==='ready','semantic not ready');
 	assert.ok(documentRequests>0);
-	let result=await client.call('search_notes',{query:'feline',mode:'semantic'});
-	assert.equal(result.isError,false);assert.equal(result.structuredContent.executedMode,'semantic');assert.equal(result.structuredContent.results[0].id,note.id);
-	assert.equal(result.structuredContent.results[0].provenance,'semantic');assert.equal(typeof result.structuredContent.results[0].score,'number');assert.ok(result.structuredContent.results[0].semanticExcerpt);assert.equal(result.structuredContent.results[0].chunk.offsetUnit,'utf8-byte');
+	let result=await client.call('semantic_search_notes',{query:'feline'});
+	assert.equal(result.isError,false);assert.equal(result.structuredContent.results[0].note_id,note.id);
+	assert.equal(typeof result.structuredContent.results[0].score,'number');assert.ok(result.structuredContent.results[0].chunk_text);
 	await until(async()=>{const keyword=await client.call('search_notes',{query:'feline',mode:'keyword'});return keyword.structuredContent.results.some(item=>item.id===note.id);},'native keyword search did not index the synthetic feline note');
-	result=await client.call('search_notes',{query:'feline',mode:'hybrid',notebookId:folder.id});assert.equal(result.structuredContent.executedMode,'hybrid');assert.equal(result.structuredContent.results[0].id,note.id);
-	assert.equal(result.structuredContent.results[0].provenance,'hybrid');assert.equal(typeof result.structuredContent.results[0].score,'number');
+	result=await client.call('search_notes',{query:'feline',mode:'hybrid',notebook_id:folder.id});assert.equal(result.structuredContent.executedMode,'hybrid');assert.equal(result.structuredContent.results[0].id,note.id);
+	assert.equal(result.structuredContent.results[0].provenance,'hybrid');assert.equal(typeof result.structuredContent.results[0].score,'number');assert.equal(result.structuredContent.results[0].chunk.offsetUnit,'utf8-byte');
 	const longNote=await raw('/notes','POST',{parent_id:folder.id,title:'Long feline topic',body:'Feline full chunk fixture. '.repeat(120),markup_language:1});
 	await until(async()=>{const semantic=(await client.call('get_status')).structuredContent.semantic;return semantic.state==='ready'&&semantic.indexedNotes>=3;},'long note was not indexed');
 	result=await client.call('semantic_search_notes',{query:'feline'});
@@ -85,20 +85,28 @@ test('actual SQLCipher Joplin core -> HTTP fixture embeddings -> encrypted seman
 	assert.ok(!result.structuredContent.results.some(item=>item.note_id===decoyId),'the out-of-notebook decoy does not consume the ranking window');
 	result=await client.call('semantic_search_notes',{query:'canine',tag_id:scopeTag.id,relevance:'strict'});
 	assert.equal(result.isError,false);assert.deepEqual(result.structuredContent.results.map(item=>item.note_id),[scopedNote.id]);
-	await raw(`/notes/${scopedNote.id}`,'DELETE');await raw(`/notes/${decoyId}`,'DELETE');await raw(`/notes/${longNote.id}`,'DELETE');
-	await until(async()=>{const semantic=(await client.call('get_status')).structuredContent.semantic;return semantic.state==='ready'&&semantic.indexedNotes<=2;},'scope fixtures were not removed from the index');
-	assert.equal((await client.request('tools/list')).tools.length,19);
+	await raw(`/notes/${scopedNote.id}`,'DELETE');await raw(`/notes/${longNote.id}`,'DELETE');
+	await until(async()=>{const semantic=(await client.call('get_status')).structuredContent.semantic;return semantic.state==='ready'&&semantic.indexedNotes<=3;},'scope fixtures were not removed from the index');
+	assert.equal((await client.request('tools/list')).tools.length,17);
 	t.diagnostic('PASS native core, common HTTP batch response reordering, encrypted semantic DB, full chunk text and notebook/tag-scoped MCP chunk search');
 	fail=true;await raw(`/notes/${note.id}`,'PUT',{title:'Dogs',body:'Canine replacement fixture'});
 	await until(async()=> (await client.call('get_status')).structuredContent.semantic.state==='degraded','provider failure not reported');
 	result=await client.call('semantic_search_notes',{query:'canine'});
 	assert.equal(result.isError,true);assert.equal(JSON.parse(result.content[0].text).error.code,'embedding_rate_limited');
-	result=await client.call('search_notes',{query:'Dogs',mode:'hybrid'});assert.equal(result.structuredContent.executedMode,'keyword');
-	assert.ok((await client.call('get_note',{id:note.id})).structuredContent.body.includes('Canine'));
+	// FTS refreshes independently of the embedding worker. Both rows must be
+	// searchable before scope filtering can distinguish the target from the decoy.
+	await until(async()=>{
+		const rows=(await client.call('search_notes',{query:'Canine'})).structuredContent.results;
+		return [note.id,decoyId].every(id=>rows.some(row=>row.id===id));
+	},'native FTS did not index both fallback candidates');
+	result=await client.call('search_notes',{query:'Canine',mode:'hybrid',notebook_id:folder.id});assert.equal(result.structuredContent.executedMode,'keyword');
+	assert.ok(result.structuredContent.results.some(item=>item.id===note.id));
+	assert.ok(!result.structuredContent.results.some(item=>item.id===decoyId),'provider fallback keeps the notebook scope');
+	assert.ok((await client.call('read_note',{id:note.id})).structuredContent.body.includes('Canine'));
 	await until(async()=>{const keyword=await client.call('search_notes',{query:'Dogs',mode:'keyword'});return keyword.structuredContent.results.some(item=>item.id===note.id);},'keyword search did not return the updated note while embeddings were unavailable');
 	result=await client.call('search_notes',{query:'Dogs',mode:'keyword'});assert.equal(result.structuredContent.executedMode,'keyword');assert.equal(result.structuredContent.results[0].id,note.id);
 	fail=false;await until(async()=> (await client.call('get_status')).structuredContent.semantic.state==='ready','provider recovery failed');
-	assert.equal((await client.call('search_notes',{query:'canine',mode:'semantic'})).structuredContent.results[0].id,note.id);
+	assert.equal((await client.call('semantic_search_notes',{query:'canine',notebook_id:folder.id})).structuredContent.results[0].note_id,note.id);
 	await client.close();assert.equal(client.child.exitCode,0);
 	assert.ok(!fs.readFileSync(databasePath).includes(Buffer.from('Canine replacement fixture')));
 	async function script(name, args) {
@@ -107,8 +115,11 @@ test('actual SQLCipher Joplin core -> HTTP fixture embeddings -> encrypted seman
 		assert.equal((await once(child,'exit'))[0],0,`Acceptance script ${name} failed: ${errorText}`); return text;
 	}
 	assert.ok((await script('check-embedding.mjs',[configFile])).includes('PASS embedding-http-shape'));
-	const relevanceFile=path.join(dir,'relevance.json');fs.writeFileSync(relevanceFile,JSON.stringify({cases:[{query:'canine',expectedNoteIds:[note.id]}]}));
-	assert.ok((await script('check-semantic.mjs',[configFile,relevanceFile])).includes('PASS semantic-retrieval-check'));
+	const relevanceFile=path.join(dir,'relevance.json');fs.writeFileSync(relevanceFile,JSON.stringify({cases:[{query:'canine',expectedNoteIds:[note.id],notebook_id:folder.id}]}));
+	let checkOutput=await script('check-semantic.mjs',[configFile,relevanceFile]);
+	let checkSummary=JSON.parse(checkOutput.trim().split('\n')[0]);
+	assert.equal(checkSummary.hits,1);assert.equal(checkSummary.total,1);assert.equal(checkSummary.results[0].rank,1);
+	assert.ok(checkOutput.includes('PASS semantic-retrieval-check'));
 	t.diagnostic('PASS acceptance scripts exercised with real core/storage and fixture HTTP provider (not a live-model pass)');
 	const appended = await raw('/notes','POST',{parent_id:folder.id,title:'New Japanese note',body:'新しい植物の記録',markup_language:1});
 	const prep = await openMcpRuntime(configFile,{background:false});
@@ -119,15 +130,20 @@ test('actual SQLCipher Joplin core -> HTTP fixture embeddings -> encrypted seman
 		const after = await prepareSemanticCheck(prep,10000);
 		assert.equal(after.indexedNotes,before+1);
 	} finally {await prep.close();}
-	fs.writeFileSync(relevanceFile,JSON.stringify({cases:[{query:'plants',expectedNoteIds:[appended.id],notebookId:folder.id}]}));
-	assert.ok((await script('check-semantic.mjs',[configFile,relevanceFile])).includes('PASS semantic-retrieval-check'));
+	fs.writeFileSync(relevanceFile,JSON.stringify({cases:[{query:'plants',expectedNoteIds:[appended.id],notebook_id:folder.id}]}));
+	checkOutput=await script('check-semantic.mjs',[configFile,relevanceFile]);
+	checkSummary=JSON.parse(checkOutput.trim().split('\n')[0]);
+	assert.equal(checkSummary.hits,1);assert.equal(checkSummary.total,1);
+	// Garden and the new note have identical fixture vectors. Generated IDs break the tie.
+	assert.ok([1, 2].includes(checkSummary.results[0].rank));
+	assert.ok(checkOutput.includes('PASS semantic-retrieval-check'));
 	t.diagnostic('PASS persisted-ready index reconciled newly appended note before relevance evaluation');
 
 	client=new StdioTestClient(configFile);await client.initialize();
 	await until(async()=> (await client.call('get_status')).structuredContent.semantic.state==='ready','restart failed');
-	assert.equal((await client.call('search_notes',{query:'canine',mode:'semantic'})).structuredContent.results[0].id,note.id);
+	assert.equal((await client.call('semantic_search_notes',{query:'canine',notebook_id:folder.id})).structuredContent.results[0].note_id,note.id);
 	await raw(`/notes/${note.id}`,'DELETE');
-	result=await client.call('search_notes',{query:'canine',mode:'semantic'});assert.ok(!result.structuredContent.results.some(n=>n.id===note.id));
+	result=await client.call('semantic_search_notes',{query:'canine'});assert.ok(!result.structuredContent.results.some(n=>n.note_id===note.id));
 	await client.close();assert.equal(client.child.exitCode,0);await stop(daemon);assert.equal(daemon.exitCode,0);
 	t.diagnostic('PASS changed-note indexing, quota fallback/recovery, semantic owner restart/key reopen and immediate deleted-result suppression');
 	t.diagnostic('Embedding endpoint was a deterministic HTTP fixture, NOT BGE-M3 or a measured language model. No live provider/relevance claim.');
