@@ -46,7 +46,7 @@ The store is SQLCipher 4, pinned to compatibility 4, with an authenticated schem
 
 Persisted state includes active generation, indexed source fingerprints, pending/error/deleted note state, little-endian float32 vectors, short excerpts, event cursor, scan checkpoint, provider pause and known usage. The source fingerprint excludes connection secrets and covers title/body with the preprocessing version. The index remains rebuildable, not a second canonical note store.
 
-Initial scope is current readable Markdown title/body. Trashed/deleted, encrypted-but-not-decrypted, locally locked and non-Markdown notes are excluded from the semantic branch. Resources, OCR, note history and tags are not embedded in this first increment. Ordinary keyword search/get_note keep their prior support, including readable HTML.
+Initial scope is current readable Markdown title/body. Trashed/deleted, encrypted-but-not-decrypted, locally locked and non-Markdown notes are excluded from the semantic branch. Resources, OCR, note history and tags are not embedded in this first increment. Ordinary keyword search and `read_note` keep their prior support, including readable HTML.
 
 The chunker splits the entire body at UTF-8 boundaries, with byte-based overlap and a repeated title prefix. Defaults: at most 2,400 bytes per prepared chunk before model prefix, overlap 240 bytes, at most 2,048 chunks per note. Title context uses at most one quarter of the chunk budget. It never silently truncates the body: over-limit notes report an error. Offsets identify UTF-8 body byte positions. This byte bound does not give the token count for an arbitrary model. Configure conservative input/chunk limits and check the provider's tokenizer and long-input/truncation behavior; the common API does not supply a universal truncation-control field.
 
@@ -58,7 +58,13 @@ The worker stores an embedding result only after re-reading the source and check
 
 ## Search behavior and limits
 
-`search_notes` still defaults to `keyword`. Choose `mode: semantic` or `mode: hybrid` explicitly. New modes use plain text; use optional `notebookId` for exact single-notebook scope. Raw Joplin filter/negation syntax in these modes is rejected rather than silently ignored. Complex tags/dates/filter expressions still belong to `keyword` Joplin syntax. Do not supply `notebookId` to keyword mode; that combination is rejected, not ignored.
+`search_notes` defaults to `keyword` and also supports `mode: hybrid`. Hybrid uses plain text and accepts an optional `notebook_id` filter. Keyword mode keeps Joplin's search syntax, including `notebook:"Name"`; it does not accept the `notebook_id` filter. Raw Joplin filter and negation syntax in hybrid search is rejected rather than silently ignored. Complex tags, dates and other filter expressions still belong to keyword search.
+
+The separate MCP tool `semantic_search_notes` returns chunk-level results ranked by cosine similarity. It accepts an ordinary nonblank free-text `query`, optional `notebook_id` or `tag_id` (not both), and `relevance` (`strict`, `normal` by default, or `loose`). It does not parse Joplin search filters. A scope is applied before ranked selection; tags restrict note membership but tag text is not embedded. Results contain the source `note_id`, title, notebook ID, chunk index, the full reconstructed matching `chunk_text` including any title context, and its cosine `score` rounded to three decimals. A note may appear more than once when multiple chunks match. Use `read_note` with a result's `note_id` to inspect the full current note.
+
+When the embedding provider fails after startup, hybrid search falls back to keyword results. A notebook-scoped hybrid request keeps that notebook filter during fallback, within the 100-candidate lexical window. Chunk search reports the provider error instead of returning keyword results. Startup capability discovery stays unchanged when the provider later degrades.
+
+The MCP catalog no longer exposes the distinct-note pure semantic mode on `search_notes`. That mode used semantic similarity to rank notes without applying the chunk tool's per-chunk cosine floors. `semantic_search_notes` is chunk-level RAG and can return several chunks from one note. The service API still supports `service.search({ mode: 'semantic' })` in `index.mjs` and `engine.mjs` for callers that need distinct-note semantic ranking.
 
 Semantic ranking scans decrypted vectors in bounded batches inside the process, computes exact cosine, and keeps the best chunk per note. Notebook filtering happens before semantic candidate selection. Each candidate is fetched again through its own account's API and checked for eligibility, current fingerprint and notebook scope before returning metadata/excerpts. Stale/deleted/locked results are suppressed and requeued/removed. This ensures no stale excerpt is served from the index as a current result; a source edit racing the final API read is still possible, as with any ordinary read.
 
@@ -66,7 +72,7 @@ Hybrid uses reciprocal-rank fusion (`1/(60+rank)`) over semantic candidates and 
 
 Current semantic/hybrid output is a top-k window, **page 1 only**, at most 100 candidates per branch and 100 returned notes. `hasMore: false` prevents an unsupported page-2 loop; `candidateWindow` and `truncated` describe the result bound. Stale candidates removed during validation can reduce returned count; rerun after indexing catches up. This is not exhaustive filtered search over all matching lexical notes. Use keyword search's normal pagination when that is needed.
 
-The separate MCP tool `semantic_search_notes` returns `results` with chunk rows and `total`, the number of returned matching chunks, rather than one note row per note. It accepts an ordinary nonblank free-text `query`, optional `notebook_id` or `tag_id` (not both), and `relevance` (`strict`, `normal` by default, or `loose`). It does not parse Joplin search filters. A scope is applied before ranked selection; tags restrict note membership but tag text is not embedded. Results contain the source `note_id`, title, notebook ID, chunk index, the full reconstructed matching `chunk_text` including any title context, and its cosine `score` rounded to three decimals. A note may appear more than once when multiple chunks match. Use `read_note` with a result's `note_id` to inspect the full current note.
+The MCP tool `semantic_search_notes` returns `results` with chunk rows and `total`, the number of returned matching chunks, rather than one note row per note. It returns up to the limit selected by `relevance`, so several chunks from one note can occupy earlier ranks.
 
 The presets use these starting floors and result caps for the configured Granite 384-dimensional space:
 
@@ -99,14 +105,14 @@ This calls only the selected endpoint with fixed public English/Chinese/Malay pr
 Then use a test corpus you are allowed to send to the endpoint and known note IDs, for example:
 
 ```json
-{"waitMs":120000,"cases":[{"query":"a question or note-search phrase","expectedNoteIds":["32-character-note-id"]}]}
+{"waitMs":120000,"cases":[{"query":"a question or note-search phrase","expectedNoteIds":["32-character-note-id"],"notebook_id":"32-character-notebook-id","relevance":"normal"}]}
 ```
 
 ```sh
 node extras/headless-service/scripts/check-semantic.mjs /private/mcp-semantic.json /private/relevance.json
 ```
 
-This **starts the indexer and transmits eligible configured-account notes to the chosen endpoint**. Stop any previous semantic owner first. It performs a full source reconciliation and indexes the resulting work before running the relevance cases, so recently added notes are included when the check completes. It does not create/update/delete notes or reset E2EE. It executes semantic searches through the reference MCP client, checks expected notes in the top 10, prints ranks/timings without note text/IDs, and closes the MCP owner. Save the output and exit code. The deadline is configurable up to one hour; for larger backlogs, let the MCP indexer complete first.
+This **starts the indexer and transmits eligible configured-account notes to the chosen endpoint**. Stop any previous semantic owner first. It validates every relevance case, including explicit `null` filters, notebook IDs and relevance values, before opening the runtime or sending note text. It then performs a full source reconciliation and indexes the resulting work before running the cases, so recently added notes are included when the check completes. It does not create/update/delete notes or reset E2EE. It executes `semantic_search_notes` through the reference MCP client and checks whether an expected note appears in the ranked chunk results. Each `rank` is the 1-based chunk position of the first matching note, so several chunks from one note can occupy earlier ranks. The summary reports `hits`, the number of cases with a match, plus ranks and timings without note text or IDs. It closes the MCP owner and exits with `relevance_case_missing` if a case has no match. Save the output and exit code. The deadline is configurable up to one hour; for larger backlogs, let the MCP indexer complete first.
 
 Alternatively `node extras/headless-service/semantic-index.mjs /private/mcp-semantic.json` executes one bounded indexing cycle without stdio hosting. Exit 0 means ready, 2 means more indexing/degraded work, 1 is setup/runtime failure, and 130 means interrupted. The offline engine API also supports `runOnce({ rescan: true })` for an exceptional full repair. Do not run either operation alongside an MCP semantic owner using the same database.
 
