@@ -61,6 +61,15 @@ function buildInstructions({ allowWrites, allowAttachmentWrites, semanticEnabled
 	}
 	return parts.join(' ');
 }
+
+/** Build the account-bound tools and instructions once for a fixed endpoint configuration. */
+export function createMcpCatalog(service, { allowWrites, allowAttachmentWrites, semanticEnabled, noteFileResources, payloadCapacity }) {
+	if (semanticEnabled !== undefined && typeof semanticEnabled !== 'boolean') throw new Error('invalid_semantic_flag');
+	return Object.freeze({
+		instructions: buildInstructions({ allowWrites, allowAttachmentWrites, semanticEnabled }),
+		tools: createTools(service, { allowWrites, allowAttachmentWrites, semanticEnabled, noteFileResources, payloadCapacity }),
+	});
+}
 /** Whether a value is a JSON object rather than an array or null. */
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 /** Accept bounded string ids and safe integer ids. */
@@ -90,13 +99,13 @@ export function completeResult(result, version, { includeIcons = false } = {}) {
  * @param {boolean} [options.stateless=false] Accept legacy requests without initialization state.
  * @param {object} [options.noteFileResources] Process-owned note-file export store.
  * @param {object} [options.payloadCapacity] Process-owned payload allowance.
+ * @param {object} [options.catalog] Prebuilt tools and instructions bound to the same account and resources.
  * @returns {object} Session request handler and cleanup operations.
  */
-export function createMcpSession(service, { allowWrites = false, allowAttachmentWrites = true, semanticEnabled, maxConcurrent = 8, stateless = false, noteFileResources: sharedNoteFileResources, payloadCapacity = createPayloadCapacity() } = {}) {
+export function createMcpSession(service, { allowWrites = false, allowAttachmentWrites = true, semanticEnabled, maxConcurrent = 8, stateless = false, noteFileResources: sharedNoteFileResources, payloadCapacity = createPayloadCapacity(), catalog } = {}) {
 	if (typeof allowWrites !== 'boolean' || typeof allowAttachmentWrites !== 'boolean') throw new Error('invalid_mcp_write_flags');
 	if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 32) throw new Error('invalid_concurrency');
 	if (typeof stateless !== 'boolean') throw new Error('invalid_stateless_mode');
-	if (semanticEnabled !== undefined && typeof semanticEnabled !== 'boolean') throw new Error('invalid_semantic_flag');
 	// Sessions own their default store; stateless HTTP injects a server-owned store shared across per-request sessions.
 	const ownsNoteFileResources = sharedNoteFileResources === undefined;
 	const noteFileResources = ownsNoteFileResources ? createNoteFileResources({ payloadCapacity }) : sharedNoteFileResources;
@@ -104,8 +113,7 @@ export function createMcpSession(service, { allowWrites = false, allowAttachment
 		|| typeof noteFileResources.exportText !== 'function' || typeof noteFileResources.exportTexts !== 'function'
 		|| typeof noteFileResources.read !== 'function' || typeof noteFileResources.list !== 'function'
 		|| typeof noteFileResources.close !== 'function') throw new Error('invalid_note_file_resources');
-	const instructions = buildInstructions({ allowWrites, allowAttachmentWrites, semanticEnabled });
-	const tools = createTools(service, { allowWrites, allowAttachmentWrites, semanticEnabled, noteFileResources, payloadCapacity });
+	const { instructions, tools } = catalog ?? createMcpCatalog(service, { allowWrites, allowAttachmentWrites, semanticEnabled, noteFileResources, payloadCapacity });
 	// Each active call retains its wire version and cancellation state until its work settles.
 	const active = new Map();
 	// Modern requests do not read or change this legacy handshake state, except that close applies to both eras.

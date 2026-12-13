@@ -161,6 +161,60 @@ test('HTTP MCP scopes identical ids to each POST and bounds total active dispatc
 	assert.equal((await exchange(server, call('next', 'read_note', { id: noteId }))).status, 200);
 });
 
+test('HTTP MCP returns consistent discovery responses and isolates concurrent attachment responses', { timeout: 10000 }, async t => {
+	const resourceId = 'c'.repeat(32);
+	const contentBase64 = 'AAECAw==';
+	const payloadCapacity = createPayloadCapacity();
+	const entered = deferred();
+	const calls = [];
+	const releases = [deferred(), deferred()];
+	const service = {
+		async readAttachment(id, signal, owner) {
+			const release = releases[calls.length];
+			calls.push({ signal, owner });
+			owner.reserve(contentBase64.length);
+			if (calls.length === releases.length) entered.resolve();
+			await release.promise;
+			return { id, filename: 'image.png', mime: 'image/png', contentBase64 };
+		},
+	};
+	const server = await startMcpHttpServer({ service, payloadCapacity, bearerToken: token, semanticEnabled: false });
+	t.after(() => server.close());
+	t.after(() => releases.forEach(release => release.resolve()));
+	const list = async () => (await exchange(server, request(1, 'tools/list'))).json.result.tools;
+	const startupTools = await list();
+	assert.equal(startupTools.length, 16);
+	assert.ok(!startupTools.some(tool => tool.name === 'semantic_search_notes'));
+	const initialization = request(2, 'initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+	const { instructions } = (await exchange(server, initialization)).json.result;
+	assert.match(instructions, /search_notes \(note-level keyword\)/);
+	assert.doesNotMatch(instructions, /semantic_search_notes|hybrid/);
+
+	const pending = releases.map(() => exchange(server, call('same-id', 'read_attachment', { id: resourceId })));
+	await entered.promise;
+	const notification = await exchange(server, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'same-id' } });
+	assert.equal(notification.status, 202);
+	assert.deepEqual(await list(), startupTools);
+	assert.equal((await exchange(server, initialization)).json.result.instructions, instructions);
+	assert.notEqual(calls[0].signal, calls[1].signal);
+	assert.notEqual(calls[0].owner, calls[1].owner);
+	for (const { signal, owner } of calls) {
+		assert.equal(signal.aborted, false);
+		assert.equal(owner.capacity, payloadCapacity);
+		assert.equal(owner.usedBytes, contentBase64.length);
+	}
+
+	releases[0].resolve();
+	const first = await Promise.race(pending);
+	assert.deepEqual(first.json.result.content[1], { type: 'image', data: contentBase64, mimeType: 'image/png' });
+	assert.equal(calls[0].owner.usedBytes, 0);
+	assert.equal(calls[1].signal.aborted, false);
+	assert.equal(calls[1].owner.usedBytes, contentBase64.length);
+	releases[1].resolve();
+	for (const response of await Promise.all(pending)) assert.deepEqual(response.json, first.json);
+	assert.equal(payloadCapacity.usedBytes, 0);
+});
+
 test('HTTP readiness checks backend availability while liveness remains healthy', async t => {
 	const b = backend();
 	b.listNoteSummaries = async () => { throw Error('private backend failure'); };

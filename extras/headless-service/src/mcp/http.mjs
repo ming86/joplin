@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { createMcpSession, modernProtocolVersion, protocolVersions, rpcError, unsupportedProtocolVersion } from './session.mjs';
+import { createMcpCatalog, createMcpSession, modernProtocolVersion, protocolVersions, rpcError, unsupportedProtocolVersion } from './session.mjs';
 import { createNoteFileResources } from './note-file-resources.mjs';
 import { logOperationError } from '../diagnostics.mjs';
 import { createPayloadCapacity } from '../payload-capacity.mjs';
@@ -154,6 +154,7 @@ function capacityError(id, error) {
  * @param {object} options.service Account-bound service used by each request.
  * @param {boolean} [options.allowWrites=false] General write permission captured for each request.
  * @param {boolean} [options.allowAttachmentWrites=true] Attachment mutation permission captured for each request.
+ * @param {boolean} [options.semanticEnabled] Whether semantic search is enabled in the hosting runtime.
  * @param {string} options.bearerToken Private HTTP listener credential.
  * @param {string} [options.listenHost='127.0.0.1'] Listener hostname or IP address.
  * @param {number} [options.listenPort=0] Listener port.
@@ -173,6 +174,7 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 	const hosts = new Set();
 	// Share one store across per-POST sessions so exports survive later reads; server shutdown clears it.
 	const noteFileResources = createNoteFileResources({ payloadCapacity });
+	const catalog = createMcpCatalog(service, { allowWrites, allowAttachmentWrites, semanticEnabled, noteFileResources, payloadCapacity });
 	const sessions = new Set();
 	const collectors = new Set();
 	let admissions = 0;
@@ -266,7 +268,7 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 			if (version === undefined && message.method !== 'initialize') return respond(res, 400, { error: 'protocol_version_required' });
 			if (kind === 'response') return respond(res, 202);
 			if (closing) return respond(res, 503, { error: 'server_closing' });
-			const session = createMcpSession(service, { allowWrites, allowAttachmentWrites, semanticEnabled, stateless: true, noteFileResources, payloadCapacity });
+			const session = createMcpSession(service, { stateless: true, noteFileResources, payloadCapacity, catalog });
 			sessions.add(session);
 			try {
 				// A disconnected client does not cancel a write; only shutdown closes the session.
