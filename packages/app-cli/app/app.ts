@@ -36,6 +36,7 @@ import { createHeadlessActionApi, getHeadlessAccountEmail } from './headless/sta
 import { createHeadlessRevisionActions } from './headless/revisions';
 import { createHeadlessMaintenanceActions } from './headless/maintenance';
 import createHeadlessAttachmentActions from './headless/attachments';
+import createHeadlessAttachmentReadActions from './headless/attachmentRead';
 import createHeadlessConflictActions from './headless/conflicts';
 import createHeadlessTrashActions from './headless/trash';
 import createHeadlessAttachmentReferenceActions from './headless/attachmentReferences';
@@ -123,6 +124,7 @@ export class Application extends BaseApplication {
 			createHeadlessRevisionActions(),
 			createHeadlessMaintenanceActions(),
 			createHeadlessAttachmentActions(),
+			createHeadlessAttachmentReadActions(),
 			createHeadlessConflictActions(),
 			createHeadlessTrashActions(),
 			createHeadlessAttachmentReferenceActions(),
