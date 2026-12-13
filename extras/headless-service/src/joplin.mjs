@@ -165,19 +165,21 @@ export function createJoplinClient(config) {
 	const timeoutMs = config.timeoutMs ?? 10000;
 	requireValue(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 120000);
 
-	/** Sends one authenticated Data API request and preserves uncertain write outcomes. */
-	async function request(route, params = {}, method = 'GET', body, signal, { allowEmptyPost = false, writeOperation = method !== 'GET', validateResult } = {}) {
+	/** Sends one authenticated Data API request, allowing longer native operations to override the configured timeout. */
+	async function request(route, params = {}, method = 'GET', body, signal, {
+		allowEmptyPost = false, writeOperation = method !== 'GET', validateResult, timeoutMs: requestTimeoutMs = timeoutMs,
+	} = {}) {
 		const started = performance.now();
 		let stage = 'fetch';
 		let status;
 		/** Captures adapter-owned context without query parameters, credentials, or request bodies. */
-		const diagnostics = () => requestDiagnostics({ method, path: route.replace(/\b[a-f0-9]{32}\b/g, 'id'), operation: route === 'services/headless' ? body?.action : undefined, elapsedMs: performance.now() - started, status, stage, timeoutMs });
+		const diagnostics = () => requestDiagnostics({ method, path: route.replace(/\b[a-f0-9]{32}\b/g, 'id'), operation: route === 'services/headless' ? body?.action : undefined, elapsedMs: performance.now() - started, status, stage, timeoutMs: requestTimeoutMs });
 		const url = new URL(route, baseUrl);
 		for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
 		url.searchParams.set('token', token);
 		const writing = writeOperation;
 		if (signal?.aborted) throw new ServiceError('request_cancelled', false, 'request_cancelled', { cause: signal.reason, diagnostics: diagnostics() });
-		const timeout = AbortSignal.timeout(timeoutMs);
+		const timeout = AbortSignal.timeout(requestTimeoutMs);
 		const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 		try {
 			const response = await fetch(url, {

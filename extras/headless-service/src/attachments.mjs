@@ -10,10 +10,13 @@ const attachmentId = value => {
 /** Match the account service's note eligibility rule for resource listings. */
 const noteEligible = note => note?.encryption_applied === 0 && !note.deleted_time && !note.is_locked;
 
-/** Require native metadata to identify an unencrypted, unlocked resource. */
-const attachmentEligible = attachment => attachment?.encryption_applied === 0
-	&& attachment?.encryption_blob_encrypted === 0
+/** Metadata is readable when its fields are decrypted and the resource is unlocked. */
+const attachmentMetadataEligible = attachment => attachment?.encryption_applied === 0
 	&& attachment?.is_locked === 0;
+
+/** Bytes are readable only after native code has fetched and decrypted the local blob. */
+const attachmentBytesEligible = attachment => attachmentMetadataEligible(attachment)
+	&& attachment?.encryption_blob_encrypted === 0;
 
 const metadataFields = [
 	'id', 'title', 'mime', 'file_extension', 'size', 'created_time', 'updated_time',
@@ -44,7 +47,7 @@ export function createAttachmentService({ backend, permit, accountId }) {
 	requireValue(typeof accountId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(accountId));
 
 	return Object.freeze({
-		/** List unencrypted, unlocked resource metadata for a readable note. */
+		/** List decrypted metadata for unlocked resources linked from a readable note, including blobs pending local decryption. */
 		async listNoteAttachments(noteId, signal) {
 			permit('read');
 			identifier(noteId);
@@ -52,24 +55,24 @@ export function createAttachmentService({ backend, permit, accountId }) {
 			if (!noteEligible(note)) throw new ServiceError('note_unavailable');
 			const attachments = await backend().listNoteAttachments(noteId, signal);
 			requireValue(Array.isArray(attachments), 'invalid_attachment_response');
-			return attachments.filter(attachmentEligible).map(attachment => publicMetadata(attachment, accountId));
+			return attachments.filter(attachmentMetadataEligible).map(attachment => publicMetadata(attachment, accountId));
 		},
-		/** Read metadata for an eligible resource without requiring a linked note. */
+		/** Read decrypted metadata for an unlocked resource without requiring a linked note. */
 		async getAttachment(resourceId, signal) {
 			permit('read');
 			const id = attachmentId(resourceId);
 			const attachment = await missingResourceAsUnavailable(() => backend().getAttachment(id, signal));
 			requireValue(attachment?.id === id, 'invalid_attachment_response');
-			if (!attachmentEligible(attachment)) throw new ServiceError('attachment_unavailable');
+			if (!attachmentMetadataEligible(attachment)) throw new ServiceError('attachment_unavailable');
 			return publicMetadata(attachment, accountId);
 		},
-		/** Return eligible resource bytes as base64, retaining their optional response owner until caller cleanup. */
+		/** Return native-prepared plaintext bytes as base64, retaining their optional response owner until caller cleanup. */
 		async readAttachment(resourceId, signal, payloadOwner) {
 			permit('read');
 			const id = attachmentId(resourceId);
 			const attachment = await missingResourceAsUnavailable(() => backend().readAttachment(id, signal, payloadOwner));
 			requireValue(attachment?.id === id && typeof attachment.filename === 'string', 'invalid_attachment_response');
-			if (!attachmentEligible(attachment)) throw new ServiceError('attachment_unavailable');
+			if (!attachmentBytesEligible(attachment)) throw new ServiceError('attachment_unavailable');
 			requireValue(typeof attachment.contentBase64 === 'string', 'attachment_file_unavailable');
 			return { ...publicMetadata(attachment, accountId), filename: attachment.filename, contentBase64: attachment.contentBase64 };
 		},
@@ -106,7 +109,7 @@ export function createAttachmentService({ backend, permit, accountId }) {
 			}
 			const current = await missingResourceAsUnavailable(() => backend().getAttachment(id, signal));
 			requireValue(current?.id === id, 'invalid_attachment_response');
-			if (!attachmentEligible(current)) throw new ServiceError('attachment_unavailable');
+			if (!attachmentBytesEligible(current)) throw new ServiceError('attachment_unavailable');
 			const attachment = await missingResourceAsUnavailable(() => backend().updateAttachment(id, {
 				...(input.title === undefined ? {} : { title: input.title }),
 				...(input.filename === undefined ? {} : { filename: input.filename }),
@@ -114,7 +117,7 @@ export function createAttachmentService({ backend, permit, accountId }) {
 				...(input.contentBase64 === undefined ? {} : { contentBase64: input.contentBase64 }),
 			}, signal));
 			requireValue(attachment?.id === id, 'invalid_attachment_response');
-			if (!attachmentEligible(attachment)) throw new ServiceError('attachment_unavailable');
+			if (!attachmentBytesEligible(attachment)) throw new ServiceError('attachment_unavailable');
 			return publicMetadata(attachment, accountId);
 		},
 	});

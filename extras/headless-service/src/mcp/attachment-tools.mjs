@@ -77,7 +77,7 @@ async function attachmentContent(args, readFile, signal, requestPayload) {
 
 /** Add attachment tools to the caller's fixed catalog, reusing its argument validation and error handling. */
 export function registerAttachmentTools(add, service, { allowWrites = false, readFile = readBinaryFile } = {}) {
-	add('list_note_attachments', 'Given note_id, list attachments linked from that note; use list_attachment_notes for reverse lookup.', exactObject({
+	add('list_note_attachments', 'Given note_id, list decrypted metadata for unlocked attachments linked from that note, including files awaiting local decryption; use list_attachment_notes for reverse lookup.', exactObject({
 		note_id: { ...id, description: 'Note id.' },
 	}, ['note_id']), async ({ note_id }, signal) => ({
 		note_id,
@@ -85,7 +85,7 @@ export function registerAttachmentTools(add, service, { allowWrites = false, rea
 	}), readAnnotations);
 
 	const attachmentSources = allowWrites ? 'list_note_attachments, create_attachment, or :/id links' : 'list_note_attachments or :/id links';
-	add('read_attachment', `Read an attachment by id (from ${attachmentSources}). Returns metadata and file bytes as an image block for PNG, JPEG, WebP, or GIF, or as an embedded resource otherwise.`, exactObject({
+	add('read_attachment', `Read an attachment by id (from ${attachmentSources}). Joplin prepares pending local decryption before returning bytes. Returns metadata and file bytes as an image block for PNG, JPEG, WebP, or GIF, or as an embedded resource otherwise.`, exactObject({
 		id: { ...id, description: 'Attachment id.' },
 	}, ['id']), async ({ id }, signal, context = {}) => {
 		const { contentBase64, ...attachment } = await service.readAttachment(id, signal, context.responsePayload);

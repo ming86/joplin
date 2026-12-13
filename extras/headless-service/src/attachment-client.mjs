@@ -10,6 +10,8 @@ const attachmentFields = [
 	'id', 'title', 'mime', 'file_extension', 'size', 'created_time', 'updated_time',
 	'encryption_applied', 'encryption_blob_encrypted', 'is_locked',
 ].join(',');
+/** Leaves five seconds for transport and JSON handling around the native 30-second read wait. */
+const attachmentPreparationTimeoutMs = 35_000;
 
 /** Validate the endpoint shape; the account registry already applies the configured HTTP/TLS policy. */
 function apiEndpoint(value) {
@@ -69,6 +71,16 @@ function attachmentResult(data) {
 	].filter(key => Object.hasOwn(data, key)).map(key => [key, data[key]]));
 	result.filename = displayFilename(data);
 	return result;
+}
+
+/** Metadata can be listed before a pending resource blob reaches this client's local store. */
+function attachmentMetadataReadable(resource) {
+	return resource.encryption_applied === 0 && resource.is_locked === 0;
+}
+
+/** A file request is safe only after native code confirms the local blob is decrypted. */
+function attachmentBytesReadable(resource) {
+	return attachmentMetadataReadable(resource) && resource.encryption_blob_encrypted === 0;
 }
 
 /** Validate a pathless filename supplied by a remote caller. */
@@ -145,6 +157,12 @@ const knownCoreErrors = new Map([
 	['validation_error', 'The request did not pass validation.'],
 ]);
 
+/** Safe read failures returned before native code exposes a plaintext resource path. */
+const knownReadErrors = new Map([
+	['attachment_unavailable', 'The attachment is not available.'],
+	['invalid_attachment_read_input', 'The attachment request is invalid.'],
+]);
+
 /** Unwrap native action errors only when the core confirms no write was applied. */
 function actionResult(data) {
 	if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.hasOwn(data, 'error')) return data;
@@ -173,6 +191,7 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 	const base = apiEndpoint(baseUrl);
 	requireValue(typeof token === 'string' && token.length > 0);
 	requireValue(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 120000);
+	const preparationTimeoutMs = Math.max(timeoutMs, attachmentPreparationTimeoutMs);
 
 	function urlFor(route, params = {}) {
 		const url = new URL(route, base);
@@ -229,6 +248,37 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 			throw withDiagnostics(error, requestDiagnostics({
 				method: 'GET', path: 'resources/id', operation: 'getAttachment',
 				elapsedMs: Date.now() - startedAt, stage: 'validation',
+			}));
+		}
+	}
+
+	/** Ask native Joplin to fetch and decrypt one resource before its plain file is read. */
+	async function prepareAttachmentRead(resourceId, signal) {
+		const id = identifier(resourceId);
+		const startedAt = Date.now();
+		const data = await request('services/headless', {}, 'POST', { action: 'prepareAttachmentRead', id }, signal, {
+			writeOperation: false,
+			timeoutMs: preparationTimeoutMs,
+		});
+		try {
+			if (data && typeof data === 'object' && !Array.isArray(data) && Object.hasOwn(data, 'error')) {
+				const failure = data.error;
+				if (failure && typeof failure === 'object' && !Array.isArray(failure)
+					&& failure.applied === false && knownReadErrors.has(failure.code)) {
+					throw new ServiceError(failure.code === 'invalid_attachment_read_input' ? 'invalid_attachment_input' : failure.code,
+						false, knownReadErrors.get(failure.code));
+				}
+				throw new ServiceError('invalid_backend_response');
+			}
+			const result = attachmentResult(data);
+			requireValue(attachmentFields.split(',').every(key => Object.hasOwn(result, key)), 'invalid_backend_response');
+			requireValue(result.id === id, 'invalid_backend_response');
+			if (!attachmentBytesReadable(result)) throw new ServiceError('attachment_unavailable');
+			return result;
+		} catch (error) {
+			throw withDiagnostics(error, requestDiagnostics({
+				method: 'POST', path: 'services/headless', operation: 'prepareAttachmentRead',
+				elapsedMs: Date.now() - startedAt, stage: 'validation', timeoutMs: preparationTimeoutMs,
 			}));
 		}
 	}
@@ -322,7 +372,7 @@ export function createAttachmentClient({ request, baseUrl, token, timeoutMs = 10
 		/** Fetch exact bytes and reserve binary plus base64 bytes on the optional response owner before encoding. The caller retains the owner through response cleanup. */
 		async readAttachment(resourceId, signal, payloadOwner) {
 			const id = identifier(resourceId);
-			const metadata = await getAttachment(id, signal);
+			const metadata = await prepareAttachmentRead(id, signal);
 			const bytes = await readBytes(metadata, signal, payloadOwner);
 			payloadOwner?.reserve(4 * Math.ceil(bytes.length / 3));
 			return {
