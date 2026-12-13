@@ -31,13 +31,17 @@ const explanations: Record<string, string> = {
 	SQLITE_NOTADB: 'The database could not be read. Check the database key and SQLCipher build.',
 	SQLITE_BUSY: 'The database is busy with another operation.',
 	SQLITE_CANTOPEN: 'The database file could not be opened.',
+	attachmentDownloadFailed: 'The requested attachment could not be downloaded from the sync target.',
+	attachmentDecryptionDisabled: 'The requested attachment is disabled after repeated decryption failures.',
+	attachmentFileMissing: 'The requested attachment file is missing from the local profile after preparation.',
+	attachmentPreparationTimedOut: 'Waiting for the requested attachment download or decryption timed out.',
 };
 
 /** Error names with fixed meaning; arbitrary names can contain upstream payloads. */
 const errorTypes = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'URIError', 'AggregateError', 'AbortError', 'FetchError', 'JoplinError', 'JoplinApiError']);
 
 /** Known source modules whose locations are useful without revealing absolute paths or function names. */
-const stackModules = new Set(['main', 'app', 'status', 'diagnostics', 'config', 'profile', 'sqlCipher', 'DatabaseDriver', 'HeadlessSyncScheduler', 'runService', 'command-sync', 'command-e2ee', 'JoplinServerApi', 'Synchronizer', 'DecryptionWorker', 'EncryptionService', 'database', 'database-driver-node', 'file-api-driver-joplinServer', 'registry']);
+const stackModules = new Set(['main', 'app', 'status', 'diagnostics', 'config', 'profile', 'sqlCipher', 'DatabaseDriver', 'HeadlessSyncScheduler', 'runService', 'attachmentRead', 'command-sync', 'command-e2ee', 'JoplinServerApi', 'Synchronizer', 'DecryptionWorker', 'EncryptionService', 'database', 'database-driver-node', 'file-api-driver-joplinServer', 'registry']);
 
 /** The independent logger accepts only values selected by this module, never original errors. */
 let diagnosticLogger: Logger | null = null;

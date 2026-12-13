@@ -61,6 +61,7 @@ export class Application extends BaseApplication {
 	private headlessInitialized_ = false;
 	private headlessBackground_ = false;
 	private headlessStop_: Promise<void> | null = null;
+	private headlessStopController_: AbortController | null = null;
 
 	protected override createDatabaseDriver() {
 		return this.headlessConfig_ ? new HeadlessDatabaseDriver(this.headlessConfig_.databaseKey) : super.createDatabaseDriver();
@@ -86,6 +87,7 @@ export class Application extends BaseApplication {
 				let stage = 'drain-api';
 				try {
 					this.headlessBackground_ = false;
+					this.headlessStopController_?.abort();
 					BaseItem.setLocalChangeHandler(null);
 					await ClipperServer.instance().stop({ graceful: true });
 					stage = 'drain-sync';
@@ -120,11 +122,12 @@ export class Application extends BaseApplication {
 		clipper.setLogger(logger);
 		// Status is registered before startup installs the scheduler; read the instance when called.
 		let syncScheduler: HeadlessSyncScheduler | null = null;
+		this.headlessStopController_ = new AbortController();
 		const extraActions = Object.assign(Object.create(null),
 			createHeadlessRevisionActions(),
 			createHeadlessMaintenanceActions(),
 			createHeadlessAttachmentActions(),
-			createHeadlessAttachmentReadActions(),
+			createHeadlessAttachmentReadActions({ signal: this.headlessStopController_.signal }),
 			createHeadlessConflictActions(),
 			createHeadlessTrashActions(),
 			createHeadlessAttachmentReferenceActions(),
