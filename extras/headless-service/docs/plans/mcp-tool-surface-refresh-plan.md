@@ -44,6 +44,17 @@ Both health endpoints returned HTTP 200 and authenticated discovery matched all 
 
 Gemini's follow-up exposed a single serialized JSON string containing 12 metadata fields, including `uri`. The raw MCP envelope was hidden, so the test could not distinguish text content from `structuredContent` or establish where image access was lost. This limitation applies to the tested Gemini connection. See the [MCP attachment guidance](../mcp.md#attachment-access-in-connected-clients).
 
+### Post-release review follow-ups (2026-12-14)
+
+An independent post-release review of commits `330add4bb..592977314` found zero blocking issues. All documentation, code, and test follow-ups are implemented:
+
+1. **Documentation updates:** Updated `README.md:21` (MCP `search_notes` modes and startup-discovery vs. post-startup provider failure behavior) and `docs/mcp.md` (added `### Write semantics and response envelopes` after `#### Container resource limits`, removed retired `length` selector, and replaced `note_patch_body_conflict` with `note_body_mode_conflict`).
+2. **Abort `prepareAttachmentRead` on core shutdown:** `app.ts` now owns `headlessStopController_` (aborted in `stopHeadless()` before `ClipperServer.stop({ graceful: true })`) and passes its `AbortSignal` into `createHeadlessAttachmentReadActions`. `attachmentRead.ts` checks shutdown across polling, wakes its poll timer immediately on abort, logs `aborted-on-shutdown`, and exits cleanly with `attachment_unavailable`.
+3. **Log operational preparation failures and fail fast on deterministic decryption failures:** Added vetted explanations (`attachmentDownloadFailed`, `attachmentDecryptionDisabled`, `attachmentFileMissing`, `attachmentPreparationTimedOut`) and `attachmentRead` stack-module allowlisting to `packages/app-cli/app/headless/diagnostics.ts`. `attachmentRead.ts` emits safe fixed-stage diagnostics for operational failures without copying raw error text or paths, keeps missing/locked/encrypted-metadata denials quiet, and fails fast without burning the 30-second wait when no master key is loaded or the resource is in `DecryptionWorker.decryptionDisabledItems()`.
+4. **Preserve core/MCP version-skew errors on `POST /services/headless`:** `src/attachment-client.mjs` `prepareAttachmentRead` now translates HTTP 404 (`not_found`) on `POST /services/headless` to `backend_request_failed` preserving `cause` and `diagnostics`, so `missingResourceAsUnavailable` in `src/attachments.mjs` only maps actual 404s from `GET /resources/:id/file`.
+5. **Handle Joplin's default `size: -1` for legacy or freshly decrypted resources:** `attachmentRead.ts` stats the ready plaintext file when `resource.size < 0`, and `src/attachment-client.mjs` `attachmentResult()` omits `size` when the backend reports `-1` while still rejecting invalid negative sizes (`< -1`).
+6. **Close targeted test gaps:** Fixed the off-by-one fixture length (`'c'.repeat(152)`) and boundary assertions in `tests/mcp.test.mjs`, added `size: -1`/`-2` and `prepareAttachmentRead` transport/404 version-skew tests in `tests/attachment-client.test.mjs`, and added fast-path, `size: -1` stat, missing-file, timeout/retry eviction, fail-fast decryption, shutdown-abort, and vetted-diagnostics tests in `packages/app-cli/tests/headless/{attachmentRead,application,diagnostics}.test.cjs`.
+
 ---
 
 ## 1. Executive Summary & Measured Baseline
