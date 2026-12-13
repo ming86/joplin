@@ -113,11 +113,19 @@ Retained file exports use a separate 256 MiB allowance per MCP process. An issue
 
 Capacity failures return `resource_capacity_exceeded`. Its safe message distinguishes a payload that cannot fit by itself from current process occupancy that prevents the operation. A rejected file input is discarded before a native note or attachment write starts. There is no LLM-oriented character cap or per-file size promise. The approximately 2 MiB file workflow above remains the documented reference, but its test predates these capacity changes and does not establish how much additional data will fit. Larger payloads may fail as memory representations overlap. These allowances count logical owned bytes, not process RSS: strings, buffers, Base64, serialization, worker transfers and native copies can coexist, so an allowance does not guarantee that one payload of the same size will fit or cap total memory use. Operators should configure native container or pod memory controls for their deployment; these application allowances do not set an RSS limit.
 
+#### Attachment access in connected clients
+
 With `sync.resourceDownloadMode=manual`, reading an attachment can download that file into the headless profile. Joplin's resource fetcher and decryption worker prepare the local copy for subsequent reads. A listed attachment with `encryption_blob_encrypted=1` has readable metadata but still needs file decryption. Locked resources and encrypted metadata remain inaccessible.
+
+Check file preparation and image delivery separately. A change from `encryption_blob_encrypted=1` to `0` confirms local decryption. Visual inspection also requires the client to expose the MCP image block to the model or retrieve the bytes through `resources/read`. A `joplin-resource://` URI requires an MCP resource reader.
+
+In the 2026-12-13 production checks, ChatGPT displayed a PNG that Gemini had successfully requested and decrypted. The tested Gemini connection exposed only serialized metadata, including the URI, and offered no resource-reading operation. Its raw MCP response was inaccessible. [Client acceptance results](plans/mcp-tool-surface-refresh-plan.md#on-demand-attachment-release-and-client-acceptance-2026-12-13)
 
 The core waits up to 30 seconds for the requested file. The adapter allows at least 35 seconds for that preparation request, or the configured `timeoutMs` if longer. Caller cancellation still applies. The file transfer uses the ordinary configured timeout. If preparation times out, the native download can finish in the background and a later read can use the local copy.
 
 Attachment creation and updates use fixed native headless actions. Joplin derives the resource path from the final filename extension and MIME type; filename or MIME changes keep the existing bytes accessible, including extensionless files. Replacing bytes follows Joplin's resource update lifecycle. These operations do not retain earlier attachment bytes.
+
+#### Container resource limits
 
 When core and MCP containers share a Podman pod, apply native resource limits to their shared pod cgroup so either role can use available headroom within one aggregate budget. A hard CPU quota can throttle the pod and lengthen synchronization, indexing and requests even when the host is otherwise idle; it does not pin processes to a CPU or require changing their scheduling weight. Keep deployment-specific values in operator configuration and verify the effective parent cgroup and both containers' membership after deployment.
 

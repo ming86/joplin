@@ -1,6 +1,6 @@
 # MCP Tool Surface Review & Refresh Plan
 
-**Status:** Phases 1 through 5 implemented locally on 2026-12-13. Deployment pending.
+**Status:** Phases 1 through 5 complete. The refresh is deployed and verified in production.
 **Date:** 2026-12-13
 **Scope:**
 - `extras/headless-service/src/mcp/` (tool catalog, schemas, validator, instructions, session/HTTP wiring, attachment output)
@@ -20,9 +20,29 @@ Measured serialized `tools/list` results for protocol `2026-07-28`. The baseline
 
 All complete catalogs met their target ranges. The full catalog's output schemas alone measured 28,261 characters, 261 above the optional upper target. We retained the field contracts.
 
-The final isolated Linux run passed all 498 Node tests with zero skips. Both TypeScript suites, Python schema checks and the read-only loopback MCP smoke check passed. Native testing used disposable profiles and a deterministic embedding provider in the cached Linux candidate image. Its labels did not independently confirm the upstream revision. The macOS Clipper test intermittently failed with `EPIPE` on both unchanged HEAD and this working tree (three of five runs each). Live model and production checks remain unperformed.
+The pre-release isolated Linux run passed all 498 Node tests with zero skips. Both TypeScript suites, Python schema checks and the read-only loopback MCP smoke check passed. Native testing used disposable profiles and a deterministic embedding provider in the cached Linux candidate image. Its labels did not independently confirm the upstream revision. The macOS Clipper test intermittently failed with `EPIPE` on both unchanged HEAD and this working tree (three of five runs each).
 
 The consolidated implementation review found four issues. The checker now rejects whitespace-only queries before opening the runtime. The MCP guide describes section metadata and headless search inputs directly, the catalog comment describes the headless interface, and the HTTP test name matches its discovery and concurrency assertions. After the fixes, 66 focused MCP tests passed locally and seven semantic checker and native integration tests passed in isolated Linux. Neither run skipped tests.
+
+### Production verification
+
+The packaged Linux/amd64 image built from `fc6092dc5` passed all 498 headless-service tests with zero skips. Both production roles started on that image. The live `/healthz` and `/readyz` endpoints returned HTTP 200, and authenticated discovery returned 28 tools with attachment writes disabled and both retired aliases absent.
+
+The live semantic index reported `ready`. A semantic query returned 20 ranked chunks, and a hybrid query returned five notes with `executedMode: hybrid`. After discovery was refreshed, a read-only `list_notes` call through the live connector returned a row with `body_length` and without per-row account identity. Raster attachment delivery passed in the packaged tests. Initial live checks found that manual download mode left encrypted files pending and the adapter omitted those attachments from listings.
+
+### On-demand attachment release and client acceptance (2026-12-13)
+
+Both production roles deployed revision `c7d9e1ce5` from Linux/amd64 image `joplin-headless:demand-c7d9e1ce5` (image ID prefix `4ef860e0b056`). The release passed 107 native CLI tests and 504 headless-service tests with zero failures or skips. The E2EE integration test listed two pending attachments, read one twice with exact plaintext byte matches, and verified that the other stayed idle and unqueued.
+
+Both health endpoints returned HTTP 200 and authenticated discovery matched all 28 connector tools. The semantic index reported 15,606 indexed notes, zero pending and zero failed. Sync reported zero errors and decryption was idle with no missing master key. Both clients returned 20 semantic chunks and five hybrid results with `executedMode: hybrid`.
+
+| Live check | ChatGPT | Gemini |
+|---|---|---|
+| First read in manual mode | Downloaded and decrypted the 448,800-byte `AllClients.png` on the first attempt. The idle resource count fell from 266 to 265. | Downloaded and decrypted the 8,894-byte `WebClipper.png` on the first attempt. No retries or HTTP 401s occurred in the acceptance run. |
+| Listing before and after | The selected file's `encryption_blob_encrypted` changed from 1 to 0. The Gemini fixture stayed idle. | The flag changed from 1 to 0. Repeated reads returned matching metadata. |
+| Image access | Both reads of `AllClients.png` returned identical image bytes. A follow-up read of the same `WebClipper.png` tested by Gemini returned text and image blocks and allowed visual inspection. | Both PNGs exposed metadata and a URI. Visual inspection failed because the model received no image bytes and had no resource reader. |
+
+Gemini's follow-up exposed a single serialized JSON string containing 12 metadata fields, including `uri`. The raw MCP envelope was hidden, so the test could not distinguish text content from `structuredContent` or establish where image access was lost. This limitation applies to the tested Gemini connection. See the [MCP attachment guidance](../mcp.md#attachment-access-in-connected-clients).
 
 ---
 
