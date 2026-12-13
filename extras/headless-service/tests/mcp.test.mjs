@@ -52,7 +52,7 @@ test('note previews and search snippets preserve surrogate pairs at their bounda
 	const notebookNote = { id: noteId, title: 'Unicode note', parent_id: folderId, markup_language: 2 };
 	const listBody = `${previewPrefix}😀`;
 	// Collapsing whitespace and lowercasing İ both shift the keyword's coordinates.
-	const anchoredBody = `${'İ'.repeat(159)} \n\t😀${'b'.repeat(79)}needle${'c'.repeat(153)}😀${'d'.repeat(12)}`;
+	const anchoredBody = `${'İ'.repeat(159)} \n\t😀${'b'.repeat(79)}needle${'c'.repeat(152)}😀${'d'.repeat(12)}`;
 	const unanchoredBody = `${'x'.repeat(239)}😀suffix`;
 	const tools = createTools({
 		async listNotes() { return { items: [{ ...notebookNote, body: listBody }] }; },
@@ -72,6 +72,8 @@ test('note previews and search snippets preserve surrogate pairs at their bounda
 	const { results } = (await tools.call('search_notes', { query: 'needle' })).structuredContent;
 	assert.match(results[0].snippet, /needle/);
 	assert.equal(results[0].body_length, anchoredBody.length);
+	assert.ok(results[0].snippet.startsWith('…😀'));
+	assert.ok(results[0].snippet.endsWith('😀…'));
 	assert.doesNotMatch(results[0].snippet, /\p{Surrogate}/u);
 	assert.doesNotMatch(results[1].snippet, /\p{Surrogate}/u);
 });
