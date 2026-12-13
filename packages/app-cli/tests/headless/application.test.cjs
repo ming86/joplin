@@ -27,10 +27,15 @@ function fixture(options = {}) {
 	}
 	class Logger { setLevel() {} }
 	class Driver { constructor(key) { this.key = key; } }
+	let attachmentReadSignal;
 	const instance = {
 		initialize(actions) { this.actions = actions; }, setLogger() {}, setDispatch() {},
 		async start(options) { assert.equal(options.returnWhenListening, true); events.push('listen'); },
-		async stop(options) { assert.equal(options.graceful, true); events.push('drain-api'); },
+		async stop(options) {
+			assert.equal(options.graceful, true);
+			assert.equal(attachmentReadSignal?.aborted, true);
+			events.push('drain-api');
+		},
 	};
 	const empty = {};
 	const mocks = Object.fromEntries([
@@ -50,7 +55,7 @@ function fixture(options = {}) {
 		'./headless/revisions': { createHeadlessRevisionActions: () => ({}) },
 		'./headless/maintenance': { createHeadlessMaintenanceActions: () => ({}) },
 		'./headless/attachments': { default: () => ({}), __esModule: true },
-		'./headless/attachmentRead': { default: () => ({ prepareAttachmentRead: async () => ({}) }), __esModule: true },
+		'./headless/attachmentRead': { default: opts => { attachmentReadSignal = opts?.signal; return { prepareAttachmentRead: async () => ({}) }; }, __esModule: true },
 		'./headless/conflicts': () => ({}),
 		'./headless/trash': () => ({}),
 		'./headless/attachmentReferences': () => ({}),
@@ -110,11 +115,16 @@ function fixture(options = {}) {
 	const app = new Application();
 	app.stdout = () => events.push('ready');
 	app.database_ = { close: async () => events.push('close-db') };
-	return { app, events, diagnostics, profileCalls, Driver, clipper: instance, settingValues };
+	return { app, events, diagnostics, profileCalls, Driver, clipper: instance, settingValues, get attachmentReadSignal() { return attachmentReadSignal; } };
 }
 
 test('headless application wires one owner: initialize, listen, drain sync/workers, flush and close', async () => {
-	const { app, events, diagnostics, profileCalls, clipper, settingValues } = fixture();
+	const { app, events, diagnostics, profileCalls, clipper, settingValues, attachmentReadSignal: initialSignal } = fixture({
+		async afterStart() {
+			assert.equal(app.headlessStopController_.signal.aborted, false);
+		},
+	});
+	assert.equal(initialSignal, undefined);
 	app.headlessConfig_ = { databaseKey: Buffer.alloc(32) };
 	app.headlessInitialized_ = true;
 	await app.runHeadlessService();

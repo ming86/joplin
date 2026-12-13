@@ -84,6 +84,10 @@ test('recognized authentication, fail-safe, and network errors receive fixed exp
 		new Error('Decryption skipped 3 items disabled after repeated failures. Use --retry-failed-items to retry them.'),
 		Object.assign(new Error('private rejected item'), { code: 'rejectedByTarget' }),
 		Object.assign(new Error('private malformed item'), { code: 'malformedItem' }),
+		Object.assign(new Error('private download failure'), { code: 'attachmentDownloadFailed' }),
+		Object.assign(new Error('private decryption failure'), { code: 'attachmentDecryptionDisabled' }),
+		Object.assign(new Error('private missing path'), { code: 'attachmentFileMissing' }),
+		Object.assign(new Error('private timeout detail'), { code: 'attachmentPreparationTimedOut' }),
 	]) diagnostics.logHeadlessError('sync', 'full', error);
 	assert.match(stderr[0], /server rejected the account credentials/);
 	assert.match(stderr[1], /Synchronization stopped to prevent data loss/);
@@ -96,6 +100,10 @@ test('recognized authentication, fail-safe, and network errors receive fixed exp
 	assert.match(stderr[6], /e2ee decrypt --retry-failed-items/);
 	assert.match(stderr[7], /sync target rejected an item/);
 	assert.match(stderr[8], /stored format is invalid/);
+	assert.match(stderr[9], /could not be downloaded from the sync target/);
+	assert.match(stderr[10], /disabled after repeated decryption failures/);
+	assert.match(stderr[11], /missing from the local profile after preparation/);
+	assert.match(stderr[12], /download or decryption timed out/);
 	assert.ok(!stderr.join('\n').includes('private'));
 });
 
