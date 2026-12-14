@@ -1,11 +1,19 @@
 import type { PayloadOwner } from './mcp.mjs';
 
+/** Structured counts attached to a notebook_not_empty failure. */
+export interface NotebookNotEmptyDetails {
+    /** Active non-conflict notes inside the target notebook subtree. */
+    active_notes: number;
+    /** Active descendant notebooks inside the target notebook, excluding the target itself. */
+    active_sub_notebooks: number;
+}
 /** Service failure with a stable code and an optional safe public message. */
 export class ServiceError extends Error {
-    /** @param code Stable machine-readable code. @param outcomeUnknown Whether a write may have committed. @param message Safe public message, defaulting to the code. @param options Private cause and diagnostic context, excluded from public error results. */
-    constructor(code: string, outcomeUnknown?: boolean, message?: string, options?: ErrorOptions & { diagnostics?: object });
+    /** @param code Stable machine-readable code. @param outcomeUnknown Whether a write may have committed. @param message Safe public message, defaulting to the code. @param options Private cause, diagnostic context, and optional structured error details. */
+    constructor(code: string, outcomeUnknown?: boolean, message?: string, options?: ErrorOptions & { diagnostics?: object; details?: NotebookNotEmptyDetails });
     readonly code: string;
     readonly outcomeUnknown: boolean;
+    readonly details?: NotebookNotEmptyDetails;
     retryAfterMs?: number;
 }
 export type EmbeddingPurpose = 'document' | 'query';
@@ -360,6 +368,46 @@ export interface AccountTrashPage {
     items: TrashItem[];
     /** Whether a later page is available. */
     hasMore: boolean;
+}
+/** Input for moving an active note to Joplin Trash. */
+export interface TrashNoteInput {
+    /** Joplin ID of the active note to move to Trash. */
+    id: string;
+}
+/** Result of moving a note to Joplin Trash. */
+export interface TrashNoteResult {
+    /** Trashed note ID. */
+    id: string;
+    /** Always true after the move to Trash succeeds. */
+    trashed: true;
+}
+/** Trashed note result enriched with its account identity. */
+export interface AccountTrashNoteResult extends TrashNoteResult {
+    /** Account that owns the trashed note. */
+    accountId: string;
+}
+/** Input for moving an active notebook (and optionally its active subtree) to Joplin Trash. */
+export interface TrashNotebookInput {
+    /** Joplin ID of the active notebook to move to Trash. */
+    id: string;
+    /** Required (true) when the notebook contains active notes or sub-notebooks. */
+    recursive?: boolean;
+}
+/** Result of moving a notebook (and any active descendants) to Joplin Trash. */
+export interface TrashNotebookResult {
+    /** Trashed target notebook ID. */
+    id: string;
+    /** Always true after the move to Trash succeeds. */
+    trashed: true;
+    /** Number of active notes moved to Trash. */
+    trashed_notes: number;
+    /** Total active notebooks moved to Trash, including the target notebook. */
+    trashed_notebooks: number;
+}
+/** Trashed notebook result enriched with its account identity. */
+export interface AccountTrashNotebookResult extends TrashNotebookResult {
+    /** Account that owns the trashed notebook. */
+    accountId: string;
 }
 /** Input for restoring a note or notebook from Joplin Trash. */
 export interface RestoreTrashItemInput {
@@ -717,6 +765,10 @@ export interface JoplinBackend {
     updateNotebook(id: string, input: NotebookUpdate, signal?: AbortSignal): Promise<Notebook>;
     /** Move a notebook and its subtree to Joplin Trash. */
     deleteNotebook(id: string, signal?: AbortSignal): Promise<void>;
+    /** Move an eligible active note to Joplin Trash. */
+    trashNote(input: TrashNoteInput, signal?: AbortSignal): Promise<TrashNoteResult>;
+    /** Move an empty notebook, or a verified active subtree with recursive: true, to Joplin Trash. */
+    trashNotebook(input: TrashNotebookInput, signal?: AbortSignal): Promise<TrashNotebookResult>;
     /** Restore a note from Joplin Trash. */
     restoreNote(input: RestoreTrashItemInput, signal?: AbortSignal): Promise<RestoredTrashItemResult>;
     /** Restore a notebook from Joplin Trash. */
@@ -1097,6 +1149,8 @@ export interface AccountService {
     updateNote(id: string, input: NoteUpdate, signal?: AbortSignal): Promise<AccountNote>;
     /** Move an eligible note to Trash. */
     deleteNote(id: string, signal?: AbortSignal): Promise<DeletedNoteResult>;
+    /** Move an eligible active note to this account's Joplin Trash. */
+    trashNote(input: TrashNoteInput, signal?: AbortSignal): Promise<AccountTrashNoteResult>;
     /** Restore a note from this account's Joplin Trash. */
     restoreNote(input: RestoreTrashItemInput, signal?: AbortSignal): Promise<AccountRestoredTrashItemResult>;
     /** Read an eligible note with its native revision id and readable labels. */
@@ -1125,6 +1179,8 @@ export interface AccountService {
     updateNotebook(id: string, input: NotebookUpdate, signal?: AbortSignal): Promise<Notebook & { accountId: string }>;
     /** Move a notebook subtree to Joplin Trash. */
     deleteNotebook(id: string, signal?: AbortSignal): Promise<DeletedNotebookResult>;
+    /** Move an empty notebook, or a verified active subtree with recursive: true, to this account's Joplin Trash. */
+    trashNotebook(input: TrashNotebookInput, signal?: AbortSignal): Promise<AccountTrashNotebookResult>;
     /** Restore a notebook from this account's Joplin Trash. */
     restoreNotebook(input: RestoreTrashItemInput, signal?: AbortSignal): Promise<AccountRestoredTrashItemResult>;
     /** Create a standalone tag without attaching it to a note. */

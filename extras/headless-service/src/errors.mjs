@@ -4,9 +4,9 @@ export class ServiceError extends Error {
 	 * @param {string} code Stable machine-readable service error code.
 	 * @param {boolean} outcomeUnknown Whether a write may have committed.
 	 * @param {string} message Safe public message, defaulting to the code.
-	 * @param {{cause?: unknown, diagnostics?: object}} options Internal failure context, never returned to callers.
+	 * @param {{cause?: unknown, diagnostics?: object, details?: object}} options Internal failure context and optional structured details.
 	 */
-	constructor(code, outcomeUnknown = false, message = code, { cause, diagnostics } = {}) {
+	constructor(code, outcomeUnknown = false, message = code, { cause, diagnostics, details } = {}) {
 		super(message, cause === undefined ? undefined : { cause });
 		this.name = 'ServiceError';
 		/** Stable public error code. */
@@ -15,6 +15,8 @@ export class ServiceError extends Error {
 		this.outcomeUnknown = outcomeUnknown;
 		/** Private request metadata; logging uses an explicit field allowlist. */
 		if (diagnostics) this.diagnostics = diagnostics;
+		/** Optional validated structured details for safe public formatting. */
+		if (details !== undefined) this.details = details;
 	}
 }
 

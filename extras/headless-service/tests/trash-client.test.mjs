@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ServiceError } from '../src/errors.mjs';
 import { createTrashClient } from '../src/trash-client.mjs';
 
 const noteId = 'a'.repeat(32);
@@ -128,4 +129,241 @@ test('Trash client rejects malformed reads and treats unusable restore replies a
 		return true;
 	});
 	assert.equal(unknownCalls, 1);
+});
+
+test('Trash client moves eligible notes to Trash and handles preflight, malformed, and 404 errors', async () => {
+	const calls = [];
+	const client = createTrashClient(async (...args) => {
+		calls.push(args);
+		return { id: noteId, trashed: true, private_field: 'drop' };
+	});
+	const signal = new AbortController().signal;
+
+	assert.deepEqual(await client.trashNote({ id: noteId }, signal), { id: noteId, trashed: true });
+	assert.deepEqual(calls, [
+		['services/headless', {}, 'POST', { action: 'trashNote', id: noteId }, signal, { writeOperation: true }],
+	]);
+
+	let dispatches = 0;
+	const unused = createTrashClient(async () => { dispatches++; return {}; });
+	for (const input of [
+		null,
+		[],
+		{},
+		{ id: 'invalid' },
+		{ id: noteId, base_revision_id: parentId },
+		{ id: noteId, extra: true },
+	]) {
+		await assert.rejects(unused.trashNote(input), { code: 'invalid_trash_input' });
+	}
+	assert.equal(dispatches, 0);
+
+	for (const code of ['invalid_trash_input', 'note_unavailable', 'note_read_only']) {
+		const failure = createTrashClient(async () => ({ error: {
+			code, message: 'private native detail', applied: false,
+		} }));
+		await assert.rejects(failure.trashNote({ id: noteId }), error => {
+			assert.equal(error.code, code);
+			assert.equal(error.outcomeUnknown, false);
+			assert.ok(!error.message.includes('private native detail'));
+			assert.equal(error.diagnostics.operation, 'trashNote');
+			assert.equal(error.diagnostics.stage, 'validation');
+			return true;
+		});
+	}
+
+	for (const unexpectedCode of ['notebook_not_empty', 'note_conflict', 'unexpected_error']) {
+		const unexpected = createTrashClient(async () => ({ error: {
+			code: unexpectedCode, message: 'private detail', applied: false,
+		} }));
+		await assert.rejects(unexpected.trashNote({ id: noteId }), error => {
+			assert.equal(error.code, 'write_outcome_unknown');
+			assert.equal(error.outcomeUnknown, true);
+			assert.equal(error.diagnostics.operation, 'trashNote');
+			assert.equal(error.diagnostics.stage, 'validation');
+			return true;
+		});
+	}
+
+	for (const malformed of [
+		{ id: 'f'.repeat(32), trashed: true },
+		{ id: noteId, trashed: false },
+		{ id: noteId },
+		null,
+	]) {
+		let attempts = 0;
+		const badReply = createTrashClient(async () => { attempts++; return malformed; });
+		await assert.rejects(badReply.trashNote({ id: noteId }), error => {
+			assert.equal(error.code, 'write_outcome_unknown');
+			assert.equal(error.outcomeUnknown, true);
+			assert.equal(error.cause.code, 'invalid_backend_response');
+			assert.equal(error.diagnostics.operation, 'trashNote');
+			assert.equal(error.diagnostics.stage, 'validation');
+			return true;
+		});
+		assert.equal(attempts, 1);
+	}
+
+	const skew = createTrashClient(async () => { throw new ServiceError('not_found'); });
+	await assert.rejects(skew.trashNote({ id: noteId }), error => {
+		assert.equal(error.code, 'backend_request_failed');
+		assert.equal(error.outcomeUnknown, false);
+		assert.equal(error.cause.code, 'not_found');
+		assert.equal(error.diagnostics.operation, 'trashNote');
+		assert.equal(error.diagnostics.status, 404);
+		assert.equal(error.diagnostics.stage, 'http_response');
+		return true;
+	});
+});
+
+test('Trash client moves empty and recursive notebooks to Trash and allowlists counts', async () => {
+	const calls = [];
+	const responses = [
+		{ id: notebookId, trashed: true, trashed_notes: 0, trashed_notebooks: 1, private_field: 'drop' },
+		{ id: notebookId, trashed: true, trashed_notes: 4, trashed_notebooks: 3, private_field: 'drop' },
+		{ id: notebookId, trashed: true, trashed_notes: 0, trashed_notebooks: 1 },
+	];
+	const client = createTrashClient(async (...args) => { calls.push(args); return responses.shift(); });
+	const signal = new AbortController().signal;
+
+	assert.deepEqual(await client.trashNotebook({ id: notebookId }, signal), {
+		id: notebookId, trashed: true, trashed_notes: 0, trashed_notebooks: 1,
+	});
+	assert.deepEqual(await client.trashNotebook({ id: notebookId, recursive: true }, signal), {
+		id: notebookId, trashed: true, trashed_notes: 4, trashed_notebooks: 3,
+	});
+	assert.deepEqual(await client.trashNotebook({ id: notebookId, recursive: false }, signal), {
+		id: notebookId, trashed: true, trashed_notes: 0, trashed_notebooks: 1,
+	});
+	assert.deepEqual(calls.map(call => call[3]), [
+		{ action: 'trashNotebook', id: notebookId },
+		{ action: 'trashNotebook', id: notebookId, recursive: true },
+		{ action: 'trashNotebook', id: notebookId, recursive: false },
+	]);
+	assert.ok(calls.every(call => call[0] === 'services/headless' && call[2] === 'POST' && call[4] === signal));
+	assert.deepEqual(calls.map(call => call[5]), [
+		{ writeOperation: true }, { writeOperation: true }, { writeOperation: true },
+	]);
+});
+
+test('Trash client validates trashNotebook inputs, translates pre-mutation errors, and preserves validated details', async () => {
+	let dispatches = 0;
+	const unused = createTrashClient(async () => { dispatches++; return {}; });
+	for (const input of [
+		null,
+		[],
+		{},
+		{ id: 'invalid' },
+		{ id: notebookId, recursive: 'true' },
+		{ id: notebookId, recursive: null },
+		{ id: notebookId, extra: true },
+	]) {
+		await assert.rejects(unused.trashNotebook(input), { code: 'invalid_trash_input' });
+	}
+	assert.equal(dispatches, 0);
+
+	const notEmpty = createTrashClient(async () => ({ error: {
+		code: 'notebook_not_empty',
+		message: 'private native detail',
+		applied: false,
+		details: { active_notes: 3, active_sub_notebooks: 2, private_extra: 'ignore' },
+	} }));
+	await assert.rejects(notEmpty.trashNotebook({ id: notebookId }), error => {
+		assert.equal(error.code, 'notebook_not_empty');
+		assert.equal(error.outcomeUnknown, false);
+		assert.deepEqual(error.details, { active_notes: 3, active_sub_notebooks: 2 });
+		assert.ok(!error.message.includes('private native detail'));
+		assert.equal(error.diagnostics.operation, 'trashNotebook');
+		assert.equal(error.diagnostics.stage, 'validation');
+		return true;
+	});
+
+	for (const badDetails of [
+		undefined,
+		null,
+		{ active_notes: -1, active_sub_notebooks: 0 },
+		{ active_notes: 1.5, active_sub_notebooks: 0 },
+		{ active_notes: '1', active_sub_notebooks: 0 },
+	]) {
+		const missingDetails = createTrashClient(async () => ({ error: {
+			code: 'notebook_not_empty', message: 'private detail', applied: false, details: badDetails,
+		} }));
+		await assert.rejects(missingDetails.trashNotebook({ id: notebookId }), error => {
+			assert.equal(error.code, 'notebook_not_empty');
+			assert.equal(error.outcomeUnknown, false);
+			assert.equal(error.details, undefined);
+			return true;
+		});
+	}
+
+	for (const code of [
+		'notebook_unavailable',
+		'notebook_contains_protected_items',
+		'notebook_trashed_branch_active',
+		'notebook_read_only',
+	]) {
+		const failure = createTrashClient(async () => ({ error: {
+			code, message: 'private native detail', applied: false,
+		} }));
+		await assert.rejects(failure.trashNotebook({ id: notebookId }), error => {
+			assert.equal(error.code, code);
+			assert.equal(error.outcomeUnknown, false);
+			assert.equal(error.details, undefined);
+			assert.ok(!error.message.includes('private native detail'));
+			assert.equal(error.diagnostics.operation, 'trashNotebook');
+			assert.equal(error.diagnostics.stage, 'validation');
+			return true;
+		});
+	}
+});
+
+test('Trash client treats malformed trashNotebook replies as uncertain writes and maps HTTP 404 skew', async () => {
+	for (const malformed of [
+		{ id: 'f'.repeat(32), trashed: true, trashed_notes: 0, trashed_notebooks: 1 },
+		{ id: notebookId, trashed: false, trashed_notes: 0, trashed_notebooks: 1 },
+		{ id: notebookId, trashed: true, trashed_notes: -1, trashed_notebooks: 1 },
+		{ id: notebookId, trashed: true, trashed_notes: 0, trashed_notebooks: 0 },
+		{ id: notebookId, trashed: true, trashed_notes: 1.5, trashed_notebooks: 1 },
+	]) {
+		let calls = 0;
+		const client = createTrashClient(async () => { calls++; return malformed; });
+		await assert.rejects(client.trashNotebook({ id: notebookId }), error => {
+			assert.equal(error.code, 'write_outcome_unknown');
+			assert.equal(error.outcomeUnknown, true);
+			assert.equal(error.cause.code, 'invalid_backend_response');
+			assert.equal(error.diagnostics.operation, 'trashNotebook');
+			assert.equal(error.diagnostics.stage, 'validation');
+			return true;
+		});
+		assert.equal(calls, 1);
+	}
+
+	const skewWithDiagnostics = createTrashClient(async () => {
+		throw new ServiceError('not_found', false, 'not_found', {
+			diagnostics: { method: 'POST', path: 'services/headless', operation: 'trashNotebook', status: 404, stage: 'http_response' },
+		});
+	});
+	await assert.rejects(skewWithDiagnostics.trashNotebook({ id: notebookId }), error => {
+		assert.equal(error.code, 'backend_request_failed');
+		assert.equal(error.outcomeUnknown, false);
+		assert.equal(error.cause.code, 'not_found');
+		assert.equal(error.diagnostics.status, 404);
+		assert.equal(error.diagnostics.operation, 'trashNotebook');
+		return true;
+	});
+
+	const skewWithoutDiagnostics = createTrashClient(async () => {
+		throw new ServiceError('not_found');
+	});
+	await assert.rejects(skewWithoutDiagnostics.trashNotebook({ id: notebookId }), error => {
+		assert.equal(error.code, 'backend_request_failed');
+		assert.equal(error.outcomeUnknown, false);
+		assert.equal(error.cause.code, 'not_found');
+		assert.equal(error.diagnostics.method, 'POST');
+		assert.equal(error.diagnostics.path, 'services/headless');
+		assert.equal(error.diagnostics.operation, 'trashNotebook');
+		assert.equal(error.diagnostics.status, 404);
+		assert.equal(error.diagnostics.stage, 'http_response');
+		return true;
+	});
 });

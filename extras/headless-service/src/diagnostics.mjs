@@ -103,7 +103,9 @@ export function logOperationError(error, { tool, operation } = {}) {
 	if (error instanceof ServiceError) {
 		if (['not_found', 'validation_error'].includes(error.code) && (!diagnostics.status || [400, 404].includes(diagnostics.status))) return false;
 		const unexpected = chain.some(item => diagnosticCodes.has(item.code) || !(item instanceof ServiceError)) || diagnostics.status >= 500;
-		const expected = /^(invalid_|unsupported_|empty_)/.test(error.code) || /(_conflict|_read_only|_unavailable|_not_found)$/.test(error.code) || error.code === 'not_found' || error.code === 'validation_error';
+		const expected = /^(invalid_|unsupported_|empty_)/.test(error.code)
+			|| /(_conflict|_read_only|_unavailable|_not_found)$/.test(error.code)
+			|| ['not_found', 'validation_error', 'notebook_not_empty', 'notebook_contains_protected_items', 'notebook_trashed_branch_active', 'trash_item_not_deleted'].includes(error.code);
 		if (expected && !unexpected) return false;
 		if (!unexpected && !Object.keys(diagnostics).length) return false;
 	}

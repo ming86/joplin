@@ -149,8 +149,22 @@ test('validation public text stays unchanged and expected failures stay quiet', 
 	assert.equal(error.code, 'validation_error');
 	assert.equal(error.message, 'The title is required.');
 	assert.equal(error.outcomeUnknown, false);
+	const output = t.mock.method(console, 'error', () => {});
 	assert.equal(logOperationError(error, { tool: 'create_tag' }), false);
 	assert.equal(logOperationError(withDiagnostics(new ServiceError('note_conflict'), { path: 'services/headless', status: 200 })), false);
+	for (const code of [
+		'notebook_not_empty',
+		'notebook_contains_protected_items',
+		'notebook_trashed_branch_active',
+		'trash_item_not_deleted',
+	]) {
+		const failureError = withDiagnostics(
+			new ServiceError(code, false, code, code === 'notebook_not_empty' ? { details: { active_notes: 2, active_sub_notebooks: 1 } } : undefined),
+			{ method: 'POST', path: 'services/headless', operation: 'trashNotebook', stage: 'validation' },
+		);
+		assert.equal(logOperationError(failureError, { tool: 'move_notebook_to_trash' }), false, `${code} stays quiet on stderr`);
+	}
+	assert.equal(output.mock.callCount(), 0);
 });
 
 test('outer wrappers keep nested metadata and logging excludes arbitrary messages and fields', t => {

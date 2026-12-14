@@ -1,4 +1,20 @@
-import { createAccountRegistry, bindEmbeddingProvider, type AccountConfiguration, type NoteRevisionComparison, type NoteUpdate, type RevisionNoteUpdate } from '../index.mjs';
+import {
+	createAccountRegistry,
+	bindEmbeddingProvider,
+	ServiceError,
+	type AccountConfiguration,
+	type AccountTrashNoteResult,
+	type AccountTrashNotebookResult,
+	type JoplinBackend,
+	type NoteRevisionComparison,
+	type NotebookNotEmptyDetails,
+	type NoteUpdate,
+	type RevisionNoteUpdate,
+	type TrashNoteInput,
+	type TrashNoteResult,
+	type TrashNotebookInput,
+	type TrashNotebookResult,
+} from '../index.mjs';
 const configs: AccountConfiguration[] = [];
 const registry = createAccountRegistry(configs);
 const service = registry.forPrincipal('verified-subject', 'account');
@@ -44,3 +60,40 @@ void service.createWebPlaceholder({ id: 'note', parentId: 'notebook', receipt: '
 void service.createWebPlaceholder({ id: 'note', parentId: 'notebook', receipt: 'receipt', body: 'Markdown' });
 // @ts-expect-error A caller cannot select an arbitrary Data API URL through web listing.
 void service.listNoteSummaries({ baseUrl: 'https://other.invalid' });
+
+const notEmptyDetails: NotebookNotEmptyDetails = { active_notes: 2, active_sub_notebooks: 1 };
+const notEmptyError = new ServiceError('notebook_not_empty', false, 'Not empty', { details: notEmptyDetails });
+const activeNotesCount: number | undefined = notEmptyError.details?.active_notes;
+const activeSubNotebooksCount: number | undefined = notEmptyError.details?.active_sub_notebooks;
+void activeNotesCount;
+void activeSubNotebooksCount;
+// @ts-expect-error ServiceError details require numeric counts.
+new ServiceError('notebook_not_empty', false, 'Not empty', { details: { active_notes: '2', active_sub_notebooks: 1 } });
+
+const trashNoteInput: TrashNoteInput = { id: 'a'.repeat(32) };
+const trashedNote: Promise<AccountTrashNoteResult> = service.trashNote(trashNoteInput);
+void trashedNote;
+// @ts-expect-error Note trashing requires an id.
+void service.trashNote({});
+// @ts-expect-error Note trashing rejects unknown properties.
+void service.trashNote({ id: 'a'.repeat(32), base_revision_id: 'b'.repeat(32) });
+
+const trashNotebookInput: TrashNotebookInput = { id: 'c'.repeat(32), recursive: true };
+const trashedNotebook: Promise<AccountTrashNotebookResult> = service.trashNotebook(trashNotebookInput);
+const trashedEmptyNotebook: Promise<AccountTrashNotebookResult> = service.trashNotebook({ id: 'c'.repeat(32) });
+void trashedNotebook;
+void trashedEmptyNotebook;
+// @ts-expect-error recursive must be a boolean when supplied.
+void service.trashNotebook({ id: 'c'.repeat(32), recursive: 'yes' });
+
+// Legacy library delete methods stay intact on AccountService for non-MCP callers.
+void service.deleteNote('a'.repeat(32));
+void service.deleteNotebook('c'.repeat(32));
+
+declare const backend: JoplinBackend;
+const backendTrashedNote: Promise<TrashNoteResult> = backend.trashNote({ id: 'a'.repeat(32) });
+const backendTrashedNotebook: Promise<TrashNotebookResult> = backend.trashNotebook({ id: 'c'.repeat(32), recursive: false });
+void backendTrashedNote;
+void backendTrashedNotebook;
+void backend.deleteNote('a'.repeat(32));
+void backend.deleteNotebook('c'.repeat(32));
