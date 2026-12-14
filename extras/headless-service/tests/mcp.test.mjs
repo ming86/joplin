@@ -207,8 +207,9 @@ test('default read-only catalog, annotations and disabled-tool enforcement', asy
 		assert.ok(tools.some(tool => tool.name === name), name);
 	}
 	assert.equal((await s.handle(call(3, 'create_note', { notebook_id: folderId, title: 'x', body: 'y' }))).error.code, -32602);
-	assert.equal((await s.handle(call(4, 'delete_note', { id: noteId }))).error.code, -32602);
-	assert.equal((await s.handle(request(5, 'tools/list', { cursor: 'bogus' }))).error.code, -32602);
+	assert.equal((await s.handle(call(4, 'move_note_to_trash', { id: noteId }))).error.code, -32602);
+	assert.equal((await s.handle(call(5, 'move_notebook_to_trash', { id: folderId }))).error.code, -32602);
+	assert.equal((await s.handle(request(6, 'tools/list', { cursor: 'bogus' }))).error.code, -32602);
 });
 test('published write schemas require a change without duplicating closed object properties', async () => {
 	const s = session({ allowWrites: true }); await ready(s);
@@ -225,6 +226,13 @@ test('published write schemas require a change without duplicating closed object
 				assert.ok(property.description.length > 0, `${name}.${propertyName} description`);
 			}
 		}
+
+		assert.equal(tools.has('delete_note'), false);
+		assert.equal(tools.has('delete_notebook'), false);
+		assert.equal(tools.has('move_note_to_trash'), true);
+		assert.equal(tools.has('move_notebook_to_trash'), true);
+		assert.equal((await s.handle(call(3, 'delete_note', { id: noteId }))).error.code, -32602);
+		assert.equal((await s.handle(call(4, 'delete_notebook', { id: folderId }))).error.code, -32602);
 
 		const updateAttachment = tools.get('update_attachment');
 		assert.ok(updateAttachment);

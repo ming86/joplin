@@ -31,7 +31,6 @@ const sampleArguments = {
 	read_note: { id: noteId },
 	create_note: { title: 'Created', notebook_id: notebookId },
 	update_note: { id: noteId, base_revision_id: revisionId, body: 'Updated' },
-	delete_note: { id: noteId },
 	create_notebook: { title: 'Top-level', parent_id: null },
 	manage_tags: { note_id: noteId, add: ['idea'] },
 	list_revisions: { note_ids: [noteId] },
@@ -40,11 +39,12 @@ const sampleArguments = {
 	list_conflicts: {},
 	read_conflict: { id: conflictId },
 	update_notebook: { id: notebookId, title: 'Renamed', parent_id: null },
-	delete_notebook: { id: notebookId },
 	create_tag: { title: 'idea' },
 	rename_tag: { id: tagId, title: 'inspiration' },
 	list_note_attachments: { note_id: noteId },
 	list_trash: {},
+	move_note_to_trash: { id: noteId },
+	move_notebook_to_trash: { id: notebookId },
 	restore_note: { id: noteId },
 	restore_notebook: { id: notebookId },
 	read_attachment: { id: resourceId },
@@ -121,7 +121,7 @@ export function createOutputSchemaTestSession({ allowWrites = true } = {}) {
 				body: input.body ?? '', updated_time: 4, revision_id: '2'.repeat(32),
 			};
 		},
-		async deleteNote() { return { id: noteId }; },
+		async trashNote({ id }) { return { id, trashed: true, accountId }; },
 		async createNotebook(args) {
 			if (Object.hasOwn(args, 'parent_id')) throw new Error('Root create must omit the service parent selector');
 			return { id: '3'.repeat(32), title: 'Top-level', parent_id: '' };
@@ -169,7 +169,7 @@ export function createOutputSchemaTestSession({ allowWrites = true } = {}) {
 			if (changes.parent_id !== '') throw new Error('Expected native root parent');
 			return { id, title: changes.title, parent_id: '', accountId };
 		},
-		async deleteNotebook() { return { id: notebookId, trashed: true, accountId }; },
+		async trashNotebook({ id }) { return { id, trashed: true, trashed_notes: 0, trashed_notebooks: 1, accountId }; },
 		async createTag() { return { id: tagId, title: 'idea', accountId }; },
 		async renameTag() { return { id: tagId, title: 'inspiration', accountId }; },
 		async listNoteAttachments() { return [attachmentResult()]; },

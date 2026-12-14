@@ -179,7 +179,6 @@ const coreOutputSchemas = {
 		body_sha256: bodyHash,
 		body_total_line_count: { type: 'integer', minimum: 1 },
 	}, ['id', 'updated_time', 'revision_id', 'previous_revision_id', 'changed']),
-	delete_note: object({ id, trashed: { type: 'boolean', const: true } }),
 	create_notebook: object({
 		id,
 		title: string,

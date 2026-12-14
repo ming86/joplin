@@ -16,7 +16,7 @@ import { bodyTotalLineCount } from './body-line-count.mjs';
 import {
 	id, nullableId, page, limit, inputObject as object,
 	readAnnotations, createAnnotations, openWorldCreateAnnotations, openWorldUpdateAnnotations,
-	idempotentWriteAnnotations, deleteAnnotations, bodyMetadata, normalizeRootParent,
+	idempotentWriteAnnotations, bodyMetadata, normalizeRootParent,
 	adjustUtf16End, adjustUtf16Start, lowercaseIndexToUtf16Offset, sliceUtf16, utf16Prefix,
 } from './primitives.mjs';
 import { getToolOutputSchema } from './output-schemas.mjs';
@@ -37,7 +37,6 @@ const toolTitles = Object.freeze({
 	read_note: 'Read Note',
 	create_note: 'Create Note',
 	update_note: 'Update Note',
-	delete_note: 'Delete Note',
 	create_notebook: 'Create Notebook',
 	manage_tags: 'Manage Tags',
 	list_revisions: 'List Revisions',
@@ -46,11 +45,12 @@ const toolTitles = Object.freeze({
 	list_conflicts: 'List Conflicts',
 	read_conflict: 'Read Conflict',
 	list_trash: 'List Trash',
+	move_note_to_trash: 'Move Note to Trash',
+	move_notebook_to_trash: 'Move Notebook to Trash',
 	restore_note: 'Restore Note',
 	restore_notebook: 'Restore Notebook',
 	list_attachment_notes: 'List Attachment Notes',
 	update_notebook: 'Update Notebook',
-	delete_notebook: 'Delete Notebook',
 	create_tag: 'Create Tag',
 	rename_tag: 'Rename Tag',
 	list_note_attachments: 'List Note Attachments',
@@ -124,6 +124,10 @@ const generalErrorMessages = new Map([
 	['invalid_trash_input', 'The Trash request is invalid.'],
 	['trash_item_not_found', 'The requested Trash item was not found.'],
 	['trash_item_not_deleted', 'The requested item is no longer in the Trash.'],
+	['notebook_contains_protected_items', 'The notebook contains encrypted or locked items and cannot be moved to Trash.'],
+	['notebook_trashed_branch_active', 'The notebook contains active items inside an already-trashed sub-notebook and cannot be moved to Trash.'],
+	['notebook_not_empty', 'The notebook contains active notes or sub-notebooks. Confirm that the entire subtree should move to Trash before calling again with recursive: true.'],
+	['notebook_read_only', 'The notebook or a descendant item is read-only.'],
 	['invalid_attachment_input', 'The attachment request is invalid.'],
 	['unsupported_attachment_property', 'The attachment update contains an unsupported property.'],
 	['empty_attachment_update', 'The attachment update does not contain any changes.'],
@@ -756,10 +760,6 @@ Each source sequence must match once; hunks must be ordered and nonoverlapping. 
 			};
 		}, openWorldUpdateAnnotations, { 'openai/fileParams': ['body_file'] });
 
-		add('delete_note', 'Move a note to Trash (recoverable via list_trash / restore_note).', object({ id: { ...id, description: 'Note id.' } }, ['id']), async ({ id: noteId }, signal) => {
-			const result = await service.deleteNote(noteId, signal);
-			return { id: result.id ?? noteId, trashed: true };
-		}, deleteAnnotations);
 		add('create_notebook', 'Create a notebook at root or under parent_id.', object({
 			title: { ...title, description: 'Notebook title.', minLength: 1 },
 			parent_id: { ...nullableId, description: 'Parent notebook id, or null for the root.' },
@@ -829,7 +829,13 @@ Each source sequence must match once; hunks must be ordered and nonoverlapping. 
 				} else if (known && code === 'resource_capacity_exceeded') {
 					safeMessage = error.message;
 				} else if (known) {
-					if (name === 'update_note' && code === 'validation_error' && error.message !== error.code) {
+					if (code === 'notebook_not_empty'
+						&& error.details && typeof error.details === 'object' && !Array.isArray(error.details)
+						&& Number.isSafeInteger(error.details.active_notes) && error.details.active_notes >= 0
+						&& Number.isSafeInteger(error.details.active_sub_notebooks) && error.details.active_sub_notebooks >= 0) {
+						const { active_notes, active_sub_notebooks } = error.details;
+						safeMessage = `This notebook contains ${active_notes} active ${active_notes === 1 ? 'note' : 'notes'} and ${active_sub_notebooks} active ${active_sub_notebooks === 1 ? 'sub-notebook' : 'sub-notebooks'}. Confirm that the entire subtree should move to Trash before calling again with recursive: true.`;
+					} else if (name === 'update_note' && code === 'validation_error' && error.message !== error.code) {
 						safeMessage = error.message;
 					} else if (name === 'create_note' && code === 'validation_error') {
 						safeMessage = revisionErrorMessages.get(code);

@@ -176,8 +176,8 @@ test('MCP keeps each capability catalog accurate and within its character budget
 		'list_note_attachments', 'list_attachment_notes', 'list_trash', 'read_attachment',
 	];
 	const writeTools = [
-		'create_note', 'update_note', 'delete_note', 'create_notebook', 'manage_tags', 'update_notebook',
-		'delete_notebook', 'create_tag', 'rename_tag', 'restore_note', 'restore_notebook',
+		'create_note', 'update_note', 'move_note_to_trash', 'create_notebook', 'manage_tags', 'update_notebook',
+		'move_notebook_to_trash', 'create_tag', 'rename_tag', 'restore_note', 'restore_notebook',
 	];
 	const attachmentTools = ['create_attachment', 'update_attachment'];
 	// Allow about 5% growth above each measured catalog after the refresh.
@@ -230,6 +230,8 @@ test('validator enforces not, minItems, minLength, pattern, and returns field-sp
 		async updateNotebook() { backendCalls++; return {}; },
 		async renameTag() { backendCalls++; return {}; },
 		async updateNoteWithRevision() { backendCalls++; return {}; },
+		async trashNote() { backendCalls++; return {}; },
+		async trashNotebook() { backendCalls++; return {}; },
 	};
 	const session = createMcpSession(service, { allowWrites: true, stateless: true });
 	try {
@@ -248,6 +250,10 @@ test('validator enforces not, minItems, minLength, pattern, and returns field-sp
 			['update_note', { id: noteId, base_revision_id: revisionId, replace_text: { find: '', replace: 'x' } }, /replace_text\.find.*at least 1/i],
 			['semantic_search_notes', { query: 'test', notebook_id: 'not-hex' }, /notebook_id.*32-character lowercase hex id/i],
 			['semantic_search_notes', { query: 'test', tag_id: 'not-hex' }, /tag_id.*32-character lowercase hex id/i],
+			['move_note_to_trash', {}, /id/i],
+			['move_note_to_trash', { id: 'not-hex' }, /id.*32-character lowercase hex id/i],
+			['move_note_to_trash', { id: noteId, base_revision_id: revisionId }, /base_revision_id/i],
+			['move_notebook_to_trash', { id: notebookId, recursive: 'yes' }, /recursive.*boolean/i],
 		];
 		for (const [name, args, pattern] of cases) {
 			const response = await session.handle({
@@ -277,7 +283,7 @@ test('annotations reflect openWorldHint, idempotentHint, and readOnlyHint accura
 				readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false,
 			}, name);
 		}
-		for (const name of ['delete_note', 'delete_notebook']) {
+		for (const name of ['move_note_to_trash', 'move_notebook_to_trash']) {
 			assert.deepEqual(tools.get(name).annotations, {
 				readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false,
 			}, name);
@@ -307,6 +313,12 @@ test('error normalization maps clip_notebook_unavailable and attachment file err
 		async createAttachment() { throw new ServiceError('note_file_unsafe_url'); },
 		async updateAttachment() { throw new ServiceError('note_file_download_failed'); },
 		async updateNoteWithRevision() { throw new ServiceError('write_outcome_unknown', true); },
+		async trashNote() { throw new ServiceError('note_read_only', false, 'private read-only text'); },
+		async trashNotebook() {
+			throw new ServiceError('notebook_not_empty', false, 'private notebook text', {
+				details: { active_notes: 2, active_sub_notebooks: 1 },
+			});
+		},
 		async listNotes() { throw new ServiceError('invalid_pagination'); },
 	};
 	const session = createMcpSession(service, { allowWrites: true, stateless: true });
@@ -361,6 +373,8 @@ test('error normalization maps clip_notebook_unavailable and attachment file err
 		for (const [name, args, code, message, outcomeUnknown] of [
 			['update_attachment', { id: resourceId, title: 'x' }, 'attachment_update_required', /at least one|change/i, false],
 			['update_note', { id: noteId, base_revision_id: revisionId, title: 'x' }, 'write_outcome_unknown', /verify|check|retry/i, true],
+			['move_note_to_trash', { id: noteId }, 'note_read_only', /read-only/i, false],
+			['move_notebook_to_trash', { id: notebookId }, 'notebook_not_empty', /2 active notes and 1 active sub-notebook.*recursive: true/, false],
 			['list_notes', {}, 'invalid_pagination', /pagination|page|limit/i, false],
 		]) {
 			const response = await session.handle({

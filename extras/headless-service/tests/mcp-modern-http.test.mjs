@@ -135,7 +135,7 @@ test('modern HTTP rejects absent or mismatched routing headers before dispatchin
 		{ 'Mcp-Method': undefined },
 		{ 'Mcp-Method': 'tools/list' },
 		{ 'Mcp-Name': undefined },
-		{ 'Mcp-Name': 'delete_note' },
+		{ 'Mcp-Name': 'move_note_to_trash' },
 	]) assertError(await exchange(server, message, headers), 400, -32020, 'write');
 	assert.equal(writes, 0);
 });

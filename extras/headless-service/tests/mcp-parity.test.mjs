@@ -344,7 +344,7 @@ test('MCP write catalog carries mutation annotations and rejects unsafe note sta
 		const tools = (await readonly.handle(request(2, 'tools/list'))).result.tools;
 		const names = new Set(tools.map(tool => tool.name));
 		for (const name of ['get_status', 'list_notebooks', 'list_notes', 'search_notes', 'semantic_search_notes', 'grep_notes', 'read_note', 'list_tags', 'list_trash', 'list_attachment_notes']) assert.ok(names.has(name), name);
-		for (const name of ['create_note', 'update_note', 'delete_note', 'create_notebook', 'manage_tags', 'update_notebook', 'delete_notebook', 'create_tag', 'rename_tag', 'create_attachment', 'update_attachment', 'restore_note', 'restore_notebook']) assert.ok(!names.has(name), name);
+		for (const name of ['create_note', 'update_note', 'move_note_to_trash', 'create_notebook', 'manage_tags', 'update_notebook', 'move_notebook_to_trash', 'create_tag', 'rename_tag', 'create_attachment', 'update_attachment', 'restore_note', 'restore_notebook']) assert.ok(!names.has(name), name);
 		for (const name of ['list_revisions', 'read_note_revision', 'compare_note_revisions', 'list_conflicts', 'read_conflict', 'list_note_attachments', 'read_attachment']) assert.ok(names.has(name), name);
 		assert.equal(tools.length, 17);
 	} finally { readonly.close(); }
@@ -355,11 +355,17 @@ test('MCP write catalog carries mutation annotations and rejects unsafe note sta
 		const tools = (await writable.handle(request(2, 'tools/list'))).result.tools;
 		const byName = new Map(tools.map(tool => [tool.name, tool]));
 		assert.equal(tools.length, 30);
-		for (const name of ['grep_notes', 'list_trash', 'list_attachment_notes', 'restore_note', 'restore_notebook']) assert.ok(byName.has(name), name);
+		for (const name of ['grep_notes', 'list_trash', 'list_attachment_notes', 'move_note_to_trash', 'move_notebook_to_trash', 'restore_note', 'restore_notebook']) assert.ok(byName.has(name), name);
+		assert.equal(byName.has('delete_note'), false);
+		assert.equal(byName.has('delete_notebook'), false);
 		assert.deepEqual(byName.get('update_note').inputSchema.required, ['id', 'base_revision_id']);
 		assert.equal(byName.get('update_note').annotations.destructiveHint, true);
-		assert.equal(byName.get('delete_note').annotations.destructiveHint, true);
-		assert.equal(byName.get('delete_note').annotations.idempotentHint, false);
+		assert.deepEqual(byName.get('move_note_to_trash').inputSchema.required, ['id']);
+		assert.equal(Object.hasOwn(byName.get('move_note_to_trash').inputSchema.properties, 'base_revision_id'), false);
+		assert.equal(byName.get('move_note_to_trash').annotations.destructiveHint, true);
+		assert.equal(byName.get('move_note_to_trash').annotations.idempotentHint, false);
+		assert.equal(byName.get('move_notebook_to_trash').annotations.destructiveHint, true);
+		assert.equal(byName.get('move_notebook_to_trash').annotations.idempotentHint, false);
 		assert.equal(byName.get('create_notebook').annotations.readOnlyHint, false);
 		assert.equal(byName.get('manage_tags').annotations.readOnlyHint, false);
 	} finally { writable.close(); }
@@ -373,7 +379,7 @@ test('MCP write catalog carries mutation annotations and rejects unsafe note sta
 		await ready(session);
 		try {
 			assertToolError(await update(session, { id: noteId, title: 'Blocked' }, 2, initialRevisionId), 'note_unavailable');
-			assertToolError(await invoke(session, 'delete_note', { id: noteId }, 3), 'note_unavailable');
+			assertToolError(await invoke(session, 'move_note_to_trash', { id: noteId }, 3), 'note_unavailable');
 			assertToolError(await invoke(session, 'manage_tags', { note_id: noteId, add: ['Tag'] }, 4), 'note_unavailable');
 			assert.equal(mutations, 0);
 		} finally { session.close(); }
@@ -480,7 +486,7 @@ test('the MCP catalog requires a note revision and renders raster attachments as
 });
 
 test('MCP creation uses one native revision action; native revision updates are conditional and never retried', async t => {
-	let noteCreates = 0; let failCreate = false; let failRevisionUpdate = false; let deleteQuery; let revisionUpdates = 0;
+	let noteCreates = 0; let failCreate = false; let failRevisionUpdate = false; let failNoteTrashReadOnly = true; let noteTrashes = 0; let restDeletes = 0; let revisionUpdates = 0;
 	let currentRevisionId = '1'.repeat(32);
 	let currentNote = { ...note, title: 'Created' };
 	const url = await server(t, async (req, res) => {
@@ -511,6 +517,14 @@ test('MCP creation uses one native revision action; native revision updates are 
 				currentNote = { ...currentNote, ...action.changes, updated_time: currentNote.updated_time + 1 };
 				return res.end(JSON.stringify({ ...currentNote, revision_id: currentRevisionId, previous_revision_id, changed: true }));
 			}
+			if (action.action === 'trashNote') {
+				noteTrashes++;
+				assert.deepEqual(action, { action: 'trashNote', id: noteId });
+				if (failNoteTrashReadOnly) {
+					return res.end(JSON.stringify({ error: { code: 'note_read_only', message: 'read-only note', applied: false } }));
+				}
+				return res.end(JSON.stringify({ id: noteId, trashed: true }));
+			}
 			res.writeHead(400); return res.end(JSON.stringify({ error: 'unknown action' }));
 		}
 		if (req.method === 'GET' && target.pathname === `/folders/${folderId}`) {
@@ -519,7 +533,7 @@ test('MCP creation uses one native revision action; native revision updates are 
 		if (req.method === 'GET' && target.pathname === `/notes/${noteId}/tags`) return res.end(JSON.stringify({ items: [], has_more: false }));
 		if (req.method === 'GET' && target.pathname === `/notes/${noteId}`) return res.end(JSON.stringify(currentNote));
 		if (req.method === 'DELETE' && target.pathname === `/notes/${noteId}`) {
-			deleteQuery = target.searchParams;
+			restDeletes++;
 			return res.end();
 		}
 		res.writeHead(404); return res.end('{}');
@@ -560,9 +574,15 @@ test('MCP creation uses one native revision action; native revision updates are 
 		assert.equal(toolError(lostRevisionReply).outcomeUnknown, true);
 		assert.equal(revisionUpdates, 2, 'the failed conditional update is not retried');
 
-		const deleted = (await invoke(session, 'delete_note', { id: noteId }, 6)).structuredContent;
-		assert.equal(deleted.trashed, true);
-		assert.equal(deleteQuery.has('permanent'), false, 'DELETE uses Joplin Trash semantics');
+		const readOnlyTrash = await invoke(session, 'move_note_to_trash', { id: noteId }, 6);
+		assertToolError(readOnlyTrash, 'note_read_only');
+		assert.equal(toolError(readOnlyTrash).outcomeUnknown, false);
+
+		failNoteTrashReadOnly = false;
+		const trashed = (await invoke(session, 'move_note_to_trash', { id: noteId }, 7)).structuredContent;
+		assert.deepEqual(trashed, { id: noteId, trashed: true });
+		assert.equal(noteTrashes, 2, 'move_note_to_trash routes through POST services/headless action: trashNote');
+		assert.equal(restDeletes, 0, 'move_note_to_trash never falls back to unguarded REST DELETE');
 	} finally { session.close(); }
 });
 

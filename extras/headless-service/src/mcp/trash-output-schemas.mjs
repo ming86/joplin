@@ -23,6 +23,16 @@ export const trashOutputSchemas = {
 		items: { type: 'array', items: trashItem },
 		hasMore: { type: 'boolean' },
 	}),
+	move_note_to_trash: exactObject({
+		id,
+		trashed: { type: 'boolean', const: true },
+	}),
+	move_notebook_to_trash: exactObject({
+		id,
+		trashed: { type: 'boolean', const: true },
+		trashed_notes: { type: 'integer', minimum: 0, description: 'Number of active notes moved to Trash.' },
+		trashed_notebooks: { type: 'integer', minimum: 1, description: 'Total active notebooks moved to Trash, including the target notebook.' },
+	}),
 	restore_note: exactObject({
 		id,
 		parent_id: parentId,

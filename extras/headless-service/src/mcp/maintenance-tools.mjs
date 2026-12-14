@@ -1,4 +1,4 @@
-import { createAnnotations, deleteAnnotations, denormalizeRootParent, nullableId, normalizeRootParent, inputObject as object, id, idempotentWriteAnnotations } from './primitives.mjs';
+import { createAnnotations, denormalizeRootParent, nullableId, normalizeRootParent, inputObject as object, id, idempotentWriteAnnotations } from './primitives.mjs';
 
 /** Add the fixed notebook and tag maintenance tools to the existing MCP catalog. */
 export function registerMaintenanceTools(add, service) {
@@ -15,10 +15,6 @@ export function registerMaintenanceTools(add, service) {
 			const notebook = await service.updateNotebook(id, changes, signal);
 			return { ...notebook, parent_id: normalizeRootParent(notebook.parent_id) };
 		}, idempotentWriteAnnotations);
-
-	add('delete_notebook', 'Move a notebook and its descendants to Trash (recoverable via list_trash / restore_notebook).', object({
-		id: { ...id, description: 'Notebook id.' },
-	}, ['id']), (args, signal) => service.deleteNotebook(args.id, signal), deleteAnnotations);
 
 	add('create_tag', 'Create a tag; attach to notes with manage_tags.', object({
 		title: { type: 'string', minLength: 1, description: 'Tag title.' },

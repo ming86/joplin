@@ -25,6 +25,20 @@ function assertBodyMeasurements(value, body, totalLines) {
 	assert.equal(value.body_total_line_count, totalLines);
 }
 
+/** Run one parameterized statement against the disposable encrypted profile database. */
+async function execSqlCipher(databasePath, key, sql, params = []) {
+	const sqlite = createRequire(path.resolve(cli))(sqliteModule);
+	const db = await new Promise((resolve, reject) => {
+		const connection = new sqlite.Database(databasePath, sqlite.OPEN_READWRITE, error => error ? reject(error) : resolve(connection));
+	});
+	try {
+		await new Promise((resolve, reject) => db.exec(`PRAGMA key = "x'${key}'"; PRAGMA cipher_compatibility = 4; PRAGMA busy_timeout = 5000;`, error => error ? reject(error) : resolve()));
+		await new Promise((resolve, reject) => db.run(sql, params, error => error ? reject(error) : resolve()));
+	} finally {
+		await new Promise((resolve, reject) => db.close(error => error ? reject(error) : resolve()));
+	}
+}
+
 /** Inspect the disposable receiver's fetch state without requesting either attachment. */
 async function readAttachmentFetchState(databasePath, key, ids) {
 	const sqlite = createRequire(path.resolve(cli))(sqliteModule);
@@ -112,7 +126,12 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	fs.writeFileSync(configFile, JSON.stringify(conf));
 	const mcp = new StdioTestClient(configFile); t.after(() => mcp.close());
 	await mcp.initialize();
-	assert.equal((await mcp.request('tools/list')).tools.length, 29);
+	const toolNames = new Set((await mcp.request('tools/list')).tools.map(tool => tool.name));
+	assert.equal(toolNames.size, 29);
+	assert.equal(toolNames.has('move_note_to_trash'), true);
+	assert.equal(toolNames.has('move_notebook_to_trash'), true);
+	assert.equal(toolNames.has('delete_note'), false);
+	assert.equal(toolNames.has('delete_notebook'), false);
 	const marker = `mcpacceptance${randomBytes(6).toString('hex')}`;
 	const initialBody = `${marker} initial 笔记\r\nsecond 😀\nthird\r`;
 	const revisedBody = `${marker} revised 😀`;
@@ -171,7 +190,11 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	assert.equal(emptyRevision.structuredContent.body, '');
 	assert.equal(emptyRevision.structuredContent.body_length, 0);
 	assert.equal(emptyRevision.structuredContent.body_total_line_count, 1);
-	assert.equal((await mcp.call('delete_note', { id: emptyNote.structuredContent.id })).isError, false);
+	const trashedEmpty = await mcp.call('move_note_to_trash', {
+		id: emptyNote.structuredContent.id,
+	});
+	assert.equal(trashedEmpty.isError, false, JSON.stringify(trashedEmpty));
+	assert.deepEqual(trashedEmpty.structuredContent, { id: emptyNote.structuredContent.id, trashed: true });
 	const accountHistory = await mcp.call('list_revisions', {
 		note_ids: [noteId],
 		notebook_ids: [notebook.id],
@@ -376,8 +399,27 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 		body_file: { download_url: 'https://fixture.example.test/body.md', file_id: 'stale-native-roundtrip' },
 	});
 	assert.equal(JSON.parse(staleFile.content[0].text).error.code, 'note_conflict');
-	assert.equal((await mcp.call('delete_note', { id: patchNoteId })).isError, false, 'synthetic navigation note is cleaned up through Trash');
-	t.diagnostic('PASS native search/outline/section snapshot, context patch, history, stale guards and complete file roundtrip (HTTPS downloader injected)');
+	const profileDatabasePath = path.join(profile, 'database.sqlite');
+	const trashedPatchNote = await mcp.call('move_note_to_trash', { id: patchNoteId });
+	assert.equal(trashedPatchNote.isError, false, 'synthetic navigation note is cleaned up through Trash');
+	assert.deepEqual(trashedPatchNote.structuredContent, { id: patchNoteId, trashed: true });
+	const alreadyTrashedNote = await mcp.call('move_note_to_trash', { id: patchNoteId });
+	assert.equal(alreadyTrashedNote.isError, true);
+	assert.equal(JSON.parse(alreadyTrashedNote.content[0].text).error.code, 'note_unavailable');
+	assert.equal(JSON.parse(alreadyTrashedNote.content[0].text).error.outcomeUnknown, false);
+	const restoredPatchNote = await mcp.call('restore_note', { id: patchNoteId });
+	assert.equal(restoredPatchNote.isError, false, JSON.stringify(restoredPatchNote));
+	assert.equal(restoredPatchNote.structuredContent.restored, true);
+	await execSqlCipher(profileDatabasePath, key, 'UPDATE notes SET is_locked = 1 WHERE id = ?', [patchNoteId]);
+	const lockedTrashNote = await mcp.call('move_note_to_trash', { id: patchNoteId });
+	assert.equal(lockedTrashNote.isError, true);
+	assert.equal(JSON.parse(lockedTrashNote.content[0].text).error.code, 'note_unavailable');
+	assert.equal(JSON.parse(lockedTrashNote.content[0].text).error.outcomeUnknown, false);
+	await execSqlCipher(profileDatabasePath, key, 'UPDATE notes SET is_locked = 0 WHERE id = ?', [patchNoteId]);
+	const retrashPatchNote = await mcp.call('move_note_to_trash', { id: patchNoteId });
+	assert.equal(retrashPatchNote.isError, false, JSON.stringify(retrashPatchNote));
+	assert.deepEqual(retrashPatchNote.structuredContent, { id: patchNoteId, trashed: true });
+	t.diagnostic('PASS native search/outline/section snapshot, context patch, history, stale guards, Trash note lifecycle and complete file roundtrip (HTTPS downloader injected)');
 
 	const destinationNotebook = await mcp.call('create_notebook', { title: 'MCP acceptance destination' });
 	assert.equal(destinationNotebook.isError, false);
@@ -391,6 +433,65 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	const moved = notebookTree.structuredContent.notebooks.find(item => item.id === notebook.id);
 	assert.equal(moved.title, 'MCP acceptance renamed notebook');
 	assert.equal(moved.parent_id, destinationNotebook.structuredContent.id);
+
+	// Exercise guarded move_notebook_to_trash through the real encrypted SQLCipher core.
+	const emptyNotebook = await mcp.call('create_notebook', { title: 'MCP empty trash notebook' });
+	assert.equal(emptyNotebook.isError, false);
+	const trashedEmptyNotebook = await mcp.call('move_notebook_to_trash', { id: emptyNotebook.structuredContent.id });
+	assert.equal(trashedEmptyNotebook.isError, false, JSON.stringify(trashedEmptyNotebook));
+	assert.deepEqual(trashedEmptyNotebook.structuredContent, {
+		id: emptyNotebook.structuredContent.id, trashed: true, trashed_notes: 0, trashed_notebooks: 1,
+	});
+
+	// A parent whose only descendant is an already-trashed empty sub-notebook trashes without recursive: true and counts only active items.
+	const parentWithOnlyTrashedChild = await mcp.call('create_notebook', { title: 'MCP parent with trashed empty child' });
+	const onlyTrashedChild = await mcp.call('create_notebook', {
+		title: 'MCP already-trashed empty child',
+		parent_id: parentWithOnlyTrashedChild.structuredContent.id,
+	});
+	assert.equal((await mcp.call('move_notebook_to_trash', { id: onlyTrashedChild.structuredContent.id })).isError, false);
+	const trashedParentWithTrashedChild = await mcp.call('move_notebook_to_trash', { id: parentWithOnlyTrashedChild.structuredContent.id });
+	assert.equal(trashedParentWithTrashedChild.isError, false, JSON.stringify(trashedParentWithTrashedChild));
+	assert.deepEqual(trashedParentWithTrashedChild.structuredContent, {
+		id: parentWithOnlyTrashedChild.structuredContent.id, trashed: true, trashed_notes: 0, trashed_notebooks: 1,
+	});
+
+	const treeRoot = await mcp.call('create_notebook', { title: 'MCP guarded trash root' });
+	const activeChild = await mcp.call('create_notebook', { title: 'MCP guarded active child', parent_id: treeRoot.structuredContent.id });
+	const trashedChild = await mcp.call('create_notebook', { title: 'MCP guarded trashed child', parent_id: treeRoot.structuredContent.id });
+	const treeNote = await mcp.call('create_note', { notebook_id: activeChild.structuredContent.id, title: 'MCP guarded child note', body: 'inside subtree' });
+	assert.equal(treeNote.isError, false);
+	const trashedChildResult = await mcp.call('move_notebook_to_trash', { id: trashedChild.structuredContent.id });
+	assert.equal(trashedChildResult.isError, false);
+
+	const nonEmptyBlocked = await mcp.call('move_notebook_to_trash', { id: treeRoot.structuredContent.id });
+	assert.equal(nonEmptyBlocked.isError, true);
+	const nonEmptyError = JSON.parse(nonEmptyBlocked.content[0].text).error;
+	assert.equal(nonEmptyError.code, 'notebook_not_empty');
+	assert.equal(nonEmptyError.outcomeUnknown, false);
+	assert.match(nonEmptyError.message, /1 active note and 1 active sub-notebook.*recursive: true/);
+
+	const strandedNote = await raw('/notes', 'POST', { parent_id: trashedChild.structuredContent.id, title: 'Stranded active note', body: '' });
+	const hiddenBranchBlocked = await mcp.call('move_notebook_to_trash', { id: treeRoot.structuredContent.id, recursive: true });
+	assert.equal(hiddenBranchBlocked.isError, true);
+	assert.equal(JSON.parse(hiddenBranchBlocked.content[0].text).error.code, 'notebook_trashed_branch_active');
+
+	await execSqlCipher(profileDatabasePath, key, 'UPDATE notes SET is_locked = 1 WHERE id = ?', [strandedNote.id]);
+	const protectedBlocked = await mcp.call('move_notebook_to_trash', { id: treeRoot.structuredContent.id, recursive: true });
+	assert.equal(protectedBlocked.isError, true);
+	assert.equal(JSON.parse(protectedBlocked.content[0].text).error.code, 'notebook_contains_protected_items');
+
+	await execSqlCipher(profileDatabasePath, key, 'UPDATE notes SET is_locked = 0, deleted_time = ? WHERE id = ?', [Date.now(), strandedNote.id]);
+	const trashedTree = await mcp.call('move_notebook_to_trash', { id: treeRoot.structuredContent.id, recursive: true });
+	assert.equal(trashedTree.isError, false, JSON.stringify(trashedTree));
+	assert.deepEqual(trashedTree.structuredContent, {
+		id: treeRoot.structuredContent.id, trashed: true, trashed_notes: 1, trashed_notebooks: 2,
+	});
+	const trashAfterTree = await mcp.call('list_trash', { limit: 50 });
+	assert.ok(trashAfterTree.structuredContent.items.some(item => item.id === trashedChild.structuredContent.id));
+	assert.ok(trashAfterTree.structuredContent.items.some(item => item.id === treeRoot.structuredContent.id));
+	assert.ok(trashAfterTree.structuredContent.items.some(item => item.id === activeChild.structuredContent.id));
+	assert.ok(trashAfterTree.structuredContent.items.some(item => item.id === treeNote.structuredContent.id));
 
 	const tag = await mcp.call('create_tag', { title: `MCP ${marker}` });
 	assert.equal(tag.isError, false);

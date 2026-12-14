@@ -34,10 +34,6 @@ const attachmentRequired = ['id'];
 /** Success output schemas for maintenance and attachment tools' structuredContent. */
 export const maintenanceAttachmentOutputSchemas = {
 	update_notebook: exactObject(notebook),
-	delete_notebook: exactObject({
-		id,
-		trashed: { type: 'boolean', const: true },
-	}),
 	create_tag: exactObject(tag),
 	rename_tag: exactObject(tag),
 	list_note_attachments: exactObject({

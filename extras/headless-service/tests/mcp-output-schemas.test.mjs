@@ -38,7 +38,7 @@ test('every enabled tool publishes a structured result schema with identity limi
 		assert.equal(readonly.results.size, 17);
 		assert.equal(writable.results.size, 30);
 		for (const name of ['grep_notes', 'list_trash', 'list_attachment_notes']) assert.ok(readonly.results.has(name), `${name} is sampled in read-only mode`);
-		for (const name of ['restore_note', 'restore_notebook']) assert.ok(!readonly.results.has(name), `${name} is omitted in read-only mode`);
+		for (const name of ['move_note_to_trash', 'move_notebook_to_trash', 'restore_note', 'restore_notebook']) assert.ok(!readonly.results.has(name), `${name} is omitted in read-only mode`);
 		const listNotebooks = writableByName.get('list_notebooks');
 		assert.deepEqual(listNotebooks.inputSchema.properties, {});
 		assert.deepEqual(Object.keys(listNotebooks.outputSchema.properties), ['notebooks']);
@@ -128,6 +128,12 @@ test('tool output samples preserve nullable history, semantic chunks, and attach
 		const trash = results.get('list_trash').structuredContent;
 		assert.deepEqual(trash.items.map(item => item.type), ['note', 'notebook']);
 		assert.equal(trash.items[1].parent_id, null);
+		assert.deepEqual(results.get('move_note_to_trash').structuredContent, { id: noteId, trashed: true });
+		assert.deepEqual(results.get('move_notebook_to_trash').structuredContent, {
+			id: notebookId, trashed: true, trashed_notes: 0, trashed_notebooks: 1,
+		});
+		assert.equal(schemas.has('delete_note'), false);
+		assert.equal(schemas.has('delete_notebook'), false);
 		assert.deepEqual(results.get('restore_note').structuredContent, { id: noteId, parent_id: null, restored: true });
 		assert.deepEqual(results.get('restore_notebook').structuredContent, { id: notebookId, parent_id: null, restored: true });
 		const references = results.get('list_attachment_notes').structuredContent;

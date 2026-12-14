@@ -70,6 +70,14 @@ export function backend(id = 'alice') {
 			currentRevisionId = revision_id;
 			return { ...result, revision_id, previous_revision_id, changed: true };
 		},
+		async trashNote({ id: targetNoteId }, signal) {
+			const current = await this.getNote(targetNoteId, signal);
+			if (current.encryption_applied !== 0 || current.deleted_time || current.is_locked || current.is_conflict) {
+				throw new ServiceError('note_unavailable');
+			}
+			await this.deleteNote(targetNoteId, signal);
+			return { id: targetNoteId, trashed: true };
+		},
 		async listNotes() { return { items: [{ ...note, body: id }], hasMore: false }; },
 		async listNoteSummaries() {
 			const summary = { ...note };
@@ -87,6 +95,9 @@ export function backend(id = 'alice') {
 				items: [{ id: noteId, type: 'note', title: note.title, parent_id: folderId, deleted_time: 10, updated_time: note.updated_time, is_conflict: 0 }],
 				hasMore: false,
 			};
+		},
+		async trashNotebook({ id: trashedId, recursive = false }) {
+			return { id: trashedId, trashed: true, trashed_notes: recursive ? 1 : 0, trashed_notebooks: 1 };
 		},
 		async restoreNote({ id: restoredId }) { return { id: restoredId, parent_id: folderId, restored: true }; },
 		async restoreNotebook({ id: restoredId }) { return { id: restoredId, parent_id: '', restored: true }; },

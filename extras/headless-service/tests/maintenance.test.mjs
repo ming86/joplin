@@ -164,7 +164,6 @@ test('maintenance tool registration exposes only the selected notebook and tag a
 	const tools = new Map();
 	const service = {
 		async updateNotebook(...args) { calls.push(['update_notebook', ...args]); return { id: notebookId }; },
-		async deleteNotebook(...args) { calls.push(['delete_notebook', ...args]); return { id: notebookId, trashed: true }; },
 		async createTag(...args) { calls.push(['create_tag', ...args]); return { id: tagId }; },
 		async renameTag(...args) { calls.push(['rename_tag', ...args]); return { id: tagId }; },
 	};
@@ -172,22 +171,20 @@ test('maintenance tool registration exposes only the selected notebook and tag a
 		tools.set(name, { description, inputSchema, run, annotations });
 	}, service);
 
-	assert.deepEqual([...tools.keys()], ['update_notebook', 'delete_notebook', 'create_tag', 'rename_tag']);
+	assert.deepEqual([...tools.keys()], ['update_notebook', 'create_tag', 'rename_tag']);
 	assert.equal(tools.get('update_notebook').inputSchema.additionalProperties, false);
 	assert.equal(tools.get('update_notebook').inputSchema.minProperties, 2);
 	assert.deepEqual(tools.get('update_notebook').inputSchema.properties.parent_id.type, ['string', 'null']);
 	assert.equal(tools.get('update_notebook').inputSchema.properties.parent_id.pattern, '^[a-f0-9]{32}$');
-	assert.match(tools.get('delete_notebook').description, /Trash.*restore_notebook/);
+	assert.equal(tools.has('delete_notebook'), false);
 	assert.equal(tools.has('delete_tag'), false);
 	assert.equal(tools.has('permanently_delete_notebook'), false);
 
 	await tools.get('update_notebook').run({ id: notebookId, parent_id: null }, 'signal');
-	await tools.get('delete_notebook').run({ id: notebookId }, 'signal');
 	await tools.get('create_tag').run({ title: 'New' }, 'signal');
 	await tools.get('rename_tag').run({ id: tagId, title: 'Renamed' }, 'signal');
 	assert.deepEqual(calls, [
 		['update_notebook', notebookId, { parent_id: '' }, 'signal'],
-		['delete_notebook', notebookId, 'signal'],
 		['create_tag', 'New', 'signal'],
 		['rename_tag', tagId, 'Renamed', 'signal'],
 	]);
