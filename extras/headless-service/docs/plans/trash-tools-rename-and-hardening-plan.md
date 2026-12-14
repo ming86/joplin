@@ -1,6 +1,6 @@
 # Trash Tools Rename & Hardening Plan
 
-**Status:** Ablated design implemented and verified locally (pending packaged Linux Jest/SQLCipher integration build & rollout)
+**Status:** Deployed to `vps-husg1` on 2026-12-14. Production read-only checks and refreshed Codex connector acceptance passed.
 **Date:** 2026-12-14
 **Scope:**
 - Zero upstream `packages/lib/models/` patches (`BaseItem.ts` and `ItemChange.ts` remain untouched).
@@ -154,9 +154,29 @@ All native work stays inside `packages/lib/services/HeadlessTrash.ts` and `packa
 
 ---
 
-## 7. Verification & Rollout Checklist
+## 7. Deployment and acceptance results
 
-1. Native Jest suite (`packages/lib/services/HeadlessTrash.test.ts`) and CLI headless unit suite (`packages/app-cli/tests/headless/*.test.cjs`).
-2. Headless-service Node suite (`node --test extras/headless-service/tests/*.test.mjs`) and TypeScript declaration checks (`tests/types.test.mts`, `tests/mcp-types.test.mts`).
-3. Packaged Linux container build and real encrypted SQLCipher integration run (`mcp-native.test.mjs` and related native suites with zero skips).
-4. Deploy core and MCP containers together from the same revision, verify `tools/list` exposes `move_note_to_trash` and `move_notebook_to_trash` while omitting `delete_note` and `delete_notebook`, and refresh discovery in connected MCP clients.
+### Packaged Linux validation
+
+All 644 tests passed with zero failures and zero skips. The native Trash Jest suite passed 18 tests, the headless CLI suite passed 115, and the headless-service suite passed 511. Workspace compilation and both TypeScript declaration checks passed.
+
+The packaged MCP tests exercised Trash writes and restoration against an encrypted SQLCipher core using disposable profiles. E2EE sync, semantic search, and Web Clipper integration also passed. The final runs mounted the missing Jest setup file and extension fixtures read-only and used an init process for worker cleanup.
+
+### Production rollout on 2026-12-14
+
+The core and MCP adapter both ran the verified Linux/amd64 image `joplin-headless:trash-21d3ac933` from commit `21d3ac933`. Both running image IDs matched `sha256:e996cbd89b0c91578ca8bf26e83e2f7906d706da056b8542aa85038eea28c51b`. The previous image remained available as `joplin-headless:demand-c7d9e1ce5` for rollback.
+
+Restarting both services stopped their shared Podman pod and left the services inactive. Starting `joplin-headless-pod.service`, `joplin-headless-core.service`, and `joplin-headless-mcp.service` together restored service. No configuration, database schema, or Cloudflare Worker changes were needed.
+
+### Read-only production acceptance
+
+| Check | Observed result |
+| --- | --- |
+| Health and readiness | `/healthz` returned `{"ok":true}` and `/readyz` returned `{"ready":true}`. |
+| Authenticated `tools/list` and refreshed Codex catalog | Both exposed 28 tools, including `move_note_to_trash` and `move_notebook_to_trash`. Neither exposed `delete_note` or `delete_notebook`. Both replacements require only `id`. The notebook tool also accepts optional `recursive`. |
+| Connector status | The semantic index was ready with 15,631 indexed notes, zero pending and zero failed. The sync poll completed with zero errors. Decryption was idle with no missing master key. After refresh, Codex reported 15,632 indexed notes. |
+| Search | `Welcome to Joplin` returned 20 semantic chunks at loose relevance and five hybrid results with `executedMode: "hybrid"`. |
+| Attachment read | Codex received `WebClipper.png` (8,894 bytes) as an MCP image block. |
+| Refreshed connector | `get_status` succeeded and `list_trash(limit: 1)` returned one item. |
+
+Production checks did not mutate notes or notebooks. Connector refresh was verified in Codex only. Other clients with cached catalogs need to refresh discovery before using the renamed tools.
