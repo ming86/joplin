@@ -27,6 +27,17 @@ export function backend(id = 'alice') {
 	const tagsByTitle = new Map();
 	return {
 		async status() { return structuredClone(headlessStatus); },
+		async storageSummary() {
+			return {
+				notes: { count: 1, bytes: 20 },
+				revisions: { count: 1, bytes: 20 },
+				attachments: { count: 0, bytes: 0 },
+				trash: { notes_count: 1, notebooks_count: 0, bytes: 10 },
+				conflicts: { count: 0, bytes: 0 },
+				disk: { database_bytes: 4096, resources_bytes: 0, other_profile_bytes: 512 },
+				notebooks: [{ id: folderId, title: id, parent_id: null, notes_count: 1, notes_bytes: 20, revisions_bytes: 20 }],
+			};
+		},
 		async getNote() { return { ...note, body: id }; },
 		async readNoteWithRevision(noteId, signal) {
 			const current = await this.getNote(noteId, signal);

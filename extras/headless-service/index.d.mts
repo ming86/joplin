@@ -719,6 +719,8 @@ export interface Change { id: number; itemId: string; itemType?: number; type: n
 export interface JoplinBackend {
     /** Read the fixed in-memory synchronization and decryption summary. */
     status(signal?: AbortSignal): Promise<HeadlessStatusSummary>;
+    /** Read approximate account storage usage and local profile disk totals from the core. */
+    storageSummary(signal?: AbortSignal): Promise<CoreStorageSummary>;
     listNotebooks(options?: PageOptions, signal?: AbortSignal): Promise<Page<Notebook>>;
     /** List a page of trashed notes and notebooks (default page size 20, maximum 100). */
     listTrash(options?: PageOptions, signal?: AbortSignal): Promise<Page<TrashItem>>;
@@ -925,6 +927,87 @@ export interface AccountStatus extends HeadlessStatusSummary {
     /** Semantic index state for this account. */
     semantic: SemanticStatus;
 }
+/** Count and UTF-8 byte total for one storage category. */
+export interface StorageCategorySummary {
+    /** Number of items in this category. */
+    count: number;
+    /** Total UTF-8 bytes stored for this category. */
+    bytes: number;
+}
+/** Trash item counts and UTF-8 byte total. */
+export interface StorageTrashSummary {
+    /** Number of trashed notes. */
+    notes_count: number;
+    /** Number of trashed notebooks. */
+    notebooks_count: number;
+    /** Total UTF-8 bytes across trashed notes. */
+    bytes: number;
+}
+/** Profile disk usage reported by the native core process. */
+export interface CoreStorageDiskSummary {
+    /** Bytes used by database.sqlite and its journal, WAL, and SHM files. */
+    database_bytes: number;
+    /** Bytes used by files inside the profile resources directory. */
+    resources_bytes: number;
+    /** Bytes used by remaining files in the profile directory. */
+    other_profile_bytes: number;
+}
+/** Local host disk usage including the optional sidecar semantic database. */
+export interface StorageDiskSummary extends CoreStorageDiskSummary {
+    /** Sum of database, resources, other profile, and semantic index bytes. */
+    total_bytes: number;
+    /** Bytes used by the sidecar semantic database and its journal, WAL, and SHM files, or null when absent. */
+    semantic_index_bytes: number | null;
+}
+/** Direct active note and decrypted revision footprint for one active decrypted notebook. */
+export interface NotebookStorageSummary {
+    /** Joplin notebook ID. */
+    id: string;
+    /** Notebook title. */
+    title: string;
+    /** Parent notebook ID, or null for a top-level notebook. */
+    parent_id: string | null;
+    /** Number of active non-conflict notes directly in this notebook. */
+    notes_count: number;
+    /** Total UTF-8 bytes of active non-conflict notes directly in this notebook. */
+    notes_bytes: number;
+    /** Total UTF-8 bytes of decrypted revisions for active non-conflict notes directly in this notebook. */
+    revisions_bytes: number;
+}
+/** Approximate account storage breakdown returned by the native headless action. */
+export interface CoreStorageSummary {
+    /** Active non-deleted, non-conflict notes. */
+    notes: StorageCategorySummary;
+    /** All stored note revisions. */
+    revisions: StorageCategorySummary;
+    /** Attachment resources; bytes cover decrypted rows with known sizes. */
+    attachments: StorageCategorySummary;
+    /** Deleted notes and notebooks currently in Trash. */
+    trash: StorageTrashSummary;
+    /** Active conflict copy notes. */
+    conflicts: StorageCategorySummary;
+    /** Profile directory disk usage reported by the core process. */
+    disk: CoreStorageDiskSummary;
+    /** Active decrypted notebooks ordered by combined note and revision bytes descending. */
+    notebooks: NotebookStorageSummary[];
+}
+/** Approximate account storage and local host disk breakdown returned by the account service. */
+export interface StorageSummary {
+    /** Active non-deleted, non-conflict notes. */
+    notes: StorageCategorySummary;
+    /** All stored note revisions. */
+    revisions: StorageCategorySummary;
+    /** Attachment resources; bytes cover decrypted rows with known sizes. */
+    attachments: StorageCategorySummary;
+    /** Deleted notes and notebooks currently in Trash. */
+    trash: StorageTrashSummary;
+    /** Active conflict copy notes. */
+    conflicts: StorageCategorySummary;
+    /** Local host disk usage combining core profile files and sidecar semantic index files. */
+    disk: StorageDiskSummary;
+    /** Active decrypted notebooks ordered by combined note and revision bytes descending. */
+    notebooks: NotebookStorageSummary[];
+}
 export interface SearchInput extends PageOptions { query: string; mode?: 'keyword' | 'semantic' | 'hybrid'; notebookId?: string; }
 /** Input for searching readable note bodies one source line at a time. */
 export interface GrepInput extends PageOptions {
@@ -1125,6 +1208,8 @@ export interface AccountService {
     readonly accountId: string;
     /** Read account-bound semantic state and the core process status summary. */
     status(signal?: AbortSignal): Promise<AccountStatus>;
+    /** Read approximate account storage usage, per-notebook sizes, and local host disk usage. */
+    storageSummary(signal?: AbortSignal): Promise<StorageSummary>;
     listNotebooks(options?: PageOptions, signal?: AbortSignal): Promise<Page<Notebook & { accountId: string }>>;
     /** List one account-bound page of trashed notes and notebooks (default page size 20, maximum 100). */
     listTrash(options?: PageOptions, signal?: AbortSignal): Promise<AccountTrashPage>;

@@ -5,11 +5,13 @@ import {
 	type AccountConfiguration,
 	type AccountTrashNoteResult,
 	type AccountTrashNotebookResult,
+	type CoreStorageSummary,
 	type JoplinBackend,
 	type NoteRevisionComparison,
 	type NotebookNotEmptyDetails,
 	type NoteUpdate,
 	type RevisionNoteUpdate,
+	type StorageSummary,
 	type TrashNoteInput,
 	type TrashNoteResult,
 	type TrashNotebookInput,
@@ -93,6 +95,10 @@ void service.deleteNotebook('c'.repeat(32));
 declare const backend: JoplinBackend;
 const backendTrashedNote: Promise<TrashNoteResult> = backend.trashNote({ id: 'a'.repeat(32) });
 const backendTrashedNotebook: Promise<TrashNotebookResult> = backend.trashNotebook({ id: 'c'.repeat(32), recursive: false });
+const backendStorage: Promise<CoreStorageSummary> = backend.storageSummary();
+const accountStorage: Promise<StorageSummary> = service.storageSummary();
+void backendStorage;
+void accountStorage;
 void backendTrashedNote;
 void backendTrashedNotebook;
 void backend.deleteNote('a'.repeat(32));

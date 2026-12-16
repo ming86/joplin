@@ -10,6 +10,7 @@ import { createAttachmentService } from './src/attachments.mjs';
 import { createTrashService } from './src/trash.mjs';
 import { createAttachmentReferenceService } from './src/attachment-references.mjs';
 import { requireValue, ServiceError, pagination } from './src/errors.mjs';
+import { requestDiagnostics } from './src/diagnostics.mjs';
 export { ServiceError } from './src/errors.mjs';
 export { bindEmbeddingProvider, embeddingSpace, embeddingFingerprint, noteFingerprint } from './src/embeddings.mjs';
 
@@ -171,6 +172,53 @@ export function createAccountRegistry(configurations, factories = {}) {
 					permit('read');
 					const semanticState = semantic()?.status() ?? semanticStatus;
 					return { accountId, semantic: semanticState, ...await backend().status(signal) };
+				},
+				/** Read approximate account storage usage, per-notebook sizes, and local host disk totals. */
+				async storageSummary(signal) {
+					permit('read');
+					if (signal?.aborted) throw new ServiceError('request_cancelled');
+					const core = await backend().storageSummary(signal);
+					if (signal?.aborted) throw new ServiceError('request_cancelled');
+					const semanticPaths = [
+						config.semantic.databasePath,
+						`${config.semantic.databasePath}-journal`,
+						`${config.semantic.databasePath}-wal`,
+						`${config.semantic.databasePath}-shm`,
+					];
+					let semanticBytes = 0;
+					let semanticFiles = 0;
+					for (const candidate of semanticPaths) {
+						if (signal?.aborted) throw new ServiceError('request_cancelled');
+						let stat;
+						try {
+							stat = await fs.promises.lstat(candidate);
+						} catch (error) {
+							if (error?.code === 'ENOENT') continue;
+							throw new ServiceError('backend_request_failed', false, undefined, {
+								cause: error,
+								diagnostics: requestDiagnostics({ operation: 'storageSummary', stage: 'semantic_disk_stat' }),
+							});
+						}
+						if (stat.isSymbolicLink() || !stat.isFile()) continue;
+						semanticFiles++;
+						semanticBytes += stat.size;
+					}
+					const semanticIndexBytes = semanticFiles > 0 ? semanticBytes : null;
+					return {
+						notes: core.notes,
+						revisions: core.revisions,
+						attachments: core.attachments,
+						trash: core.trash,
+						conflicts: core.conflicts,
+						disk: {
+							total_bytes: core.disk.database_bytes + core.disk.resources_bytes + core.disk.other_profile_bytes + (semanticIndexBytes ?? 0),
+							database_bytes: core.disk.database_bytes,
+							resources_bytes: core.disk.resources_bytes,
+							semantic_index_bytes: semanticIndexBytes,
+							other_profile_bytes: core.disk.other_profile_bytes,
+						},
+						notebooks: core.notebooks,
+					};
 				},
 				async listNotebooks(options, signal) {
 					permit('read'); const result = await backend().listNotebooks(options, signal);

@@ -131,6 +131,68 @@ function notebookNoteCountsResult(data) {
 	return Object.fromEntries(entries);
 }
 
+/** Validate and allowlist the native core storage summary without leaking unexpected fields. */
+function storageSummaryResult(data) {
+	const plainRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+	const nonNegativeSafeInt = value => Number.isSafeInteger(value) && value >= 0;
+	const hexId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+	const countAndBytes = value => {
+		requireValue(plainRecord(value) && nonNegativeSafeInt(value.count) && nonNegativeSafeInt(value.bytes), 'invalid_backend_response');
+		return { count: value.count, bytes: value.bytes };
+	};
+	requireValue(plainRecord(data), 'invalid_backend_response');
+	const notes = countAndBytes(data.notes);
+	const revisions = countAndBytes(data.revisions);
+	const attachments = countAndBytes(data.attachments);
+	requireValue(
+		plainRecord(data.trash)
+			&& nonNegativeSafeInt(data.trash.notes_count)
+			&& nonNegativeSafeInt(data.trash.notebooks_count)
+			&& nonNegativeSafeInt(data.trash.bytes),
+		'invalid_backend_response',
+	);
+	const trash = {
+		notes_count: data.trash.notes_count,
+		notebooks_count: data.trash.notebooks_count,
+		bytes: data.trash.bytes,
+	};
+	const conflicts = countAndBytes(data.conflicts);
+	requireValue(
+		plainRecord(data.disk)
+			&& nonNegativeSafeInt(data.disk.database_bytes)
+			&& nonNegativeSafeInt(data.disk.resources_bytes)
+			&& nonNegativeSafeInt(data.disk.other_profile_bytes),
+		'invalid_backend_response',
+	);
+	const disk = {
+		database_bytes: data.disk.database_bytes,
+		resources_bytes: data.disk.resources_bytes,
+		other_profile_bytes: data.disk.other_profile_bytes,
+	};
+	requireValue(Array.isArray(data.notebooks), 'invalid_backend_response');
+	const notebooks = data.notebooks.map(entry => {
+		requireValue(
+			plainRecord(entry)
+				&& hexId(entry.id)
+				&& typeof entry.title === 'string'
+				&& (entry.parent_id === null || hexId(entry.parent_id))
+				&& nonNegativeSafeInt(entry.notes_count)
+				&& nonNegativeSafeInt(entry.notes_bytes)
+				&& nonNegativeSafeInt(entry.revisions_bytes),
+			'invalid_backend_response',
+		);
+		return {
+			id: entry.id,
+			title: entry.title,
+			parent_id: entry.parent_id,
+			notes_count: entry.notes_count,
+			notes_bytes: entry.notes_bytes,
+			revisions_bytes: entry.revisions_bytes,
+		};
+	});
+	return { notes, revisions, attachments, trash, conflicts, disk, notebooks };
+}
+
 /** Maps the supported note patch fields to the private Data API request shape. */
 function noteInput(input, creating) {
 	requireValue(input && typeof input === 'object' && !Array.isArray(input), 'invalid_note_input');
@@ -281,6 +343,27 @@ export function createJoplinClient(config) {
 		/** Reads the core process's in-memory synchronization and decryption summary. */
 		async status(signal) {
 			return request('services/headless', {}, 'POST', { action: 'status' }, signal, { writeOperation: false, validateResult: headlessStatusResult });
+		},
+		/** Reads approximate account storage usage and local profile disk totals from the core. */
+		async storageSummary(signal) {
+			try {
+				return await request('services/headless', {}, 'POST', { action: 'storageSummary' }, signal, {
+					writeOperation: false,
+					validateResult: storageSummaryResult,
+				});
+			} catch (error) {
+				// HTTP 404 on this fixed action indicates core/adapter version skew rather than a missing record.
+				if (error instanceof ServiceError && error.code === 'not_found') {
+					throw new ServiceError('backend_request_failed', false, undefined, {
+						cause: error,
+						diagnostics: error.diagnostics ?? requestDiagnostics({
+							method: 'POST', path: 'services/headless', operation: 'storageSummary',
+							status: 404, stage: 'http_response',
+						}),
+					});
+				}
+				throw error;
+			}
 		},
 		/** Read active note counts grouped by native parent notebook ID. */
 		async notebookNoteCounts(signal) {
