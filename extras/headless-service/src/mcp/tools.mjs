@@ -28,6 +28,7 @@ const body = { type: 'string' };
 /** Human-readable titles for every tool in the fixed MCP catalog. */
 const toolTitles = Object.freeze({
 	get_status: 'Get Status',
+	get_storage_summary: 'Get Storage Summary',
 	list_notebooks: 'List Notebooks',
 	list_tags: 'List Tags',
 	list_notes: 'List Notes',
@@ -448,6 +449,7 @@ export function createTools(service, { allowWrites = false, allowAttachmentWrite
 	}
 
 	add('get_status', 'Return account identity, semantic index state, sync status, and decryption state.', object({}), (_args, signal) => service.status(signal));
+	add('get_storage_summary', 'Return approximate account storage usage by category (notes, revisions, attachments, trash, conflicts), local host disk usage, and per-notebook note and revision sizes.', object({}), (_args, signal) => service.storageSummary(signal));
 	add('list_notebooks', 'List notebooks with ids, titles, parent_id (null for root), and active note counts.', object({}), async (_args, signal) => {
 		const result = await service.listAllNotebooks(signal);
 		return { notebooks: result.notebooks.map(notebook => ({

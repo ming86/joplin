@@ -183,7 +183,7 @@ test('HTTP MCP returns consistent discovery responses and isolates concurrent at
 	t.after(() => releases.forEach(release => release.resolve()));
 	const list = async () => (await exchange(server, request(1, 'tools/list'))).json.result.tools;
 	const startupTools = await list();
-	assert.equal(startupTools.length, 16);
+	assert.equal(startupTools.length, 17);
 	assert.ok(!startupTools.some(tool => tool.name === 'semantic_search_notes'));
 	const initialization = request(2, 'initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 'test', version: '1' } });
 	const { instructions } = (await exchange(server, initialization)).json.result;

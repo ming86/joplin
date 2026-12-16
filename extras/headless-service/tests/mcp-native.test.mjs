@@ -127,7 +127,8 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	const mcp = new StdioTestClient(configFile); t.after(() => mcp.close());
 	await mcp.initialize();
 	const toolNames = new Set((await mcp.request('tools/list')).tools.map(tool => tool.name));
-	assert.equal(toolNames.size, 29);
+	assert.equal(toolNames.size, 30);
+	assert.equal(toolNames.has('get_storage_summary'), true);
 	assert.equal(toolNames.has('move_note_to_trash'), true);
 	assert.equal(toolNames.has('move_notebook_to_trash'), true);
 	assert.equal(toolNames.has('delete_note'), false);
@@ -589,6 +590,25 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 
 	await until(async () => (await mcp.call('search_notes', { query: marker })).structuredContent.results.some(n => n.id === noteId), 'MCP change not in real FTS');
 	assert.equal((await mcp.call('search_notes', { query: marker, mode: 'hybrid' })).isError, true);
+	const storageSummary = await mcp.call('get_storage_summary');
+	assert.equal(storageSummary.isError, false, JSON.stringify(storageSummary));
+	assert.equal(Object.hasOwn(storageSummary.structuredContent, 'accountId'), false);
+	assert.equal(Object.hasOwn(storageSummary.structuredContent, 'accountEmail'), false);
+	assert.equal(storageSummary.structuredContent.notes.count, 1);
+	assert.ok(storageSummary.structuredContent.notes.bytes > 0);
+	assert.ok(storageSummary.structuredContent.revisions.count >= 1);
+	assert.ok(storageSummary.structuredContent.revisions.bytes > 0);
+	assert.ok(storageSummary.structuredContent.attachments.count >= 1);
+	assert.ok(storageSummary.structuredContent.attachments.bytes > 0);
+	assert.ok(storageSummary.structuredContent.trash.notes_count >= 1);
+	assert.ok(storageSummary.structuredContent.disk.database_bytes > 0);
+	assert.equal(storageSummary.structuredContent.disk.semantic_index_bytes, null);
+	assert.ok(storageSummary.structuredContent.disk.total_bytes >= storageSummary.structuredContent.disk.database_bytes);
+	const summarizedNotebook = storageSummary.structuredContent.notebooks.find(entry => entry.id === notebook.id);
+	assert.ok(summarizedNotebook, 'real notebook appears in storage summary');
+	assert.equal(summarizedNotebook.notes_count, 1);
+	assert.ok(summarizedNotebook.notes_bytes > 0);
+	assert.ok(summarizedNotebook.revisions_bytes > 0);
 	t.diagnostic('PASS MCP initialization, revision history/conflicts, maintenance, attachments and FTS through actual encrypted core');
 	await until(() => fs.existsSync(path.join(syncPath, `${noteId}.md`)), 'MCP change did not synchronize autonomously');
 	const synchronized = fs.readFileSync(path.join(syncPath, `${noteId}.md`), 'utf8');
@@ -602,7 +622,8 @@ test('MCP over stdio -> actual encrypted Joplin API, FTS, E2EE filesystem sync a
 	await mcp.close();
 	conf.allowWrites = false; fs.writeFileSync(configFile, JSON.stringify(conf));
 	const reader = new StdioTestClient(configFile); t.after(() => reader.close()); await reader.initialize();
-	assert.equal((await reader.request('tools/list')).tools.length, 16);
+	assert.equal((await reader.request('tools/list')).tools.length, 17);
+	assert.equal((await reader.call('get_storage_summary')).isError, false);
 	await assert.rejects(reader.call('create_note', { notebook_id: notebook.id, title: 'blocked', body: '' }), { rpcCode: -32602 });
 	assert.equal((await reader.call('read_note', { id: noteId, accountId: 'other' })).isError, true);
 	await reader.close(); await stop(daemon); assert.equal(daemon.exitCode, 0);

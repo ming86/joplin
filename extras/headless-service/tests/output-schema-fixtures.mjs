@@ -22,6 +22,7 @@ const attachment = {
 
 const sampleArguments = {
 	get_status: {},
+	get_storage_summary: {},
 	list_notebooks: {},
 	list_tags: {},
 	list_notes: {},
@@ -67,6 +68,30 @@ export function createOutputSchemaTestSession({ allowWrites = true } = {}) {
 				observedAt: 3, serviceStartedAt: 1,
 				sync: { running: false, pending: false, kind: null, lastPeriodicFullSync: null, report: null },
 				decryption: { state: 'idle', batch: null, missingMasterKey: false, disabledItemCount: 0 },
+			};
+		},
+		async storageSummary() {
+			return {
+				notes: { count: 1, bytes: 12 },
+				revisions: { count: 2, bytes: 24 },
+				attachments: { count: 1, bytes: 2 },
+				trash: { notes_count: 1, notebooks_count: 1, bytes: 8 },
+				conflicts: { count: 1, bytes: 9 },
+				disk: {
+					total_bytes: 8192,
+					database_bytes: 4096,
+					resources_bytes: 1024,
+					semantic_index_bytes: null,
+					other_profile_bytes: 3072,
+				},
+				notebooks: [{
+					id: notebookId,
+					title: 'Notes',
+					parent_id: null,
+					notes_count: 1,
+					notes_bytes: 12,
+					revisions_bytes: 24,
+				}],
 			};
 		},
 		async listAllNotebooks() {

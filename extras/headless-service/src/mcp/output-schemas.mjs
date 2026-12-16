@@ -10,6 +10,7 @@ const array = items => ({ type: 'array', items });
 const string = { type: 'string' };
 const integer = { type: 'integer' };
 const nonNegativeInt = { type: 'integer', minimum: 0 };
+const nullableNonNegativeInt = { type: ['integer', 'null'], minimum: 0 };
 const number = { type: 'number' };
 const boolean = { type: 'boolean' };
 const nullableString = { type: ['string', 'null'] };
@@ -91,6 +92,33 @@ const status = object({
 		missingMasterKey: boolean, disabledItemCount: nonNegativeInt,
 	}),
 });
+const storageCategory = exactObject({ count: nonNegativeInt, bytes: nonNegativeInt });
+const storageSummary = exactObject({
+	notes: storageCategory,
+	revisions: storageCategory,
+	attachments: storageCategory,
+	trash: exactObject({
+		notes_count: nonNegativeInt,
+		notebooks_count: nonNegativeInt,
+		bytes: nonNegativeInt,
+	}),
+	conflicts: storageCategory,
+	disk: exactObject({
+		total_bytes: nonNegativeInt,
+		database_bytes: nonNegativeInt,
+		resources_bytes: nonNegativeInt,
+		semantic_index_bytes: nullableNonNegativeInt,
+		other_profile_bytes: nonNegativeInt,
+	}),
+	notebooks: array(exactObject({
+		id,
+		title: string,
+		parent_id: nullableId,
+		notes_count: nonNegativeInt,
+		notes_bytes: nonNegativeInt,
+		revisions_bytes: nonNegativeInt,
+	})),
+});
 const searchResult = exactObject({
 	id, title: string, notebook_id: nullableId, updated_time: time, snippet: string,
 	body_length: bodyLength,
@@ -145,6 +173,7 @@ const noteRead = exactObject({
 /** Success contracts for the core tools. */
 const coreOutputSchemas = {
 	get_status: status,
+	get_storage_summary: storageSummary,
 	list_notebooks: exactObject({ notebooks: array(countedNotebook) }),
 	list_tags: object({ tags: array(object({ id, title: string })) }),
 	list_notes: object({ items: array(summary), hasMore: boolean }),

@@ -114,11 +114,11 @@ function assertNormalizedSchema(schema, path) {
 	}
 }
 
-test('all 30 tools publish titles, annotations, normalized flat outputSchemas, and pass recursive conformance on real outputs', async () => {
+test('all 31 tools publish titles, annotations, normalized flat outputSchemas, and pass recursive conformance on real outputs', async () => {
 	const session = createOutputSchemaTestSession({ allowWrites: true });
 	try {
 		const { tools, results, errorSamples } = await callOutputSchemaSamples(session);
-		assert.equal(tools.length, 30);
+		assert.equal(tools.length, 31);
 
 		for (const tool of tools) {
 			assert.equal(typeof tool.title, 'string', `${tool.name} title`);
@@ -171,7 +171,7 @@ test('all 30 tools publish titles, annotations, normalized flat outputSchemas, a
 
 test('MCP keeps each capability catalog accurate and within its character budget', async () => {
 	const readTools = [
-		'get_status', 'list_notebooks', 'list_tags', 'list_notes', 'search_notes', 'grep_notes', 'read_note',
+		'get_status', 'get_storage_summary', 'list_notebooks', 'list_tags', 'list_notes', 'search_notes', 'grep_notes', 'read_note',
 		'list_revisions', 'read_note_revision', 'compare_note_revisions', 'list_conflicts', 'read_conflict',
 		'list_note_attachments', 'list_attachment_notes', 'list_trash', 'read_attachment',
 	];
@@ -180,11 +180,11 @@ test('MCP keeps each capability catalog accurate and within its character budget
 		'move_notebook_to_trash', 'create_tag', 'rename_tag', 'restore_note', 'restore_notebook',
 	];
 	const attachmentTools = ['create_attachment', 'update_attachment'];
-	// Allow about 5% growth above each measured catalog after the refresh.
+	// Allow roughly 1,500-2,000 characters of growth above each measured catalog.
 	for (const [allowWrites, allowAttachmentWrites, semanticEnabled, count, maxChars] of [
-		[false, false, true, 17, 40_000], [false, false, false, 16, 38_500],
-		[true, false, true, 28, 53_000], [true, false, false, 27, 51_500],
-		[true, true, true, 30, 58_000], [true, true, false, 29, 56_000],
+		[false, false, true, 18, 42_500], [false, false, false, 17, 40_500],
+		[true, false, true, 29, 55_500], [true, false, false, 28, 54_000],
+		[true, true, true, 31, 60_000], [true, true, false, 30, 58_500],
 	]) {
 		const session = createMcpSession({}, { allowWrites, allowAttachmentWrites, semanticEnabled, stateless: true });
 		try {
@@ -232,11 +232,13 @@ test('validator enforces not, minItems, minLength, pattern, and returns field-sp
 		async updateNoteWithRevision() { backendCalls++; return {}; },
 		async trashNote() { backendCalls++; return {}; },
 		async trashNotebook() { backendCalls++; return {}; },
+		async storageSummary() { backendCalls++; return {}; },
 	};
 	const session = createMcpSession(service, { allowWrites: true, stateless: true });
 	try {
 		const file = { download_url: 'https://files.example.test/a.bin', file_id: 'f1' };
 		const cases = [
+			['get_storage_summary', { extra: true }, /extra/i],
 			['create_attachment', { filename: 'a.bin', content_base64: 'AQI=', content_file: file }, /cannot combine.*content_base64.*content_file/i],
 			['update_attachment', { id: resourceId, content_base64: 'AQI=', content_file: file }, /cannot combine.*content_base64.*content_file/i],
 			['manage_tags', { note_id: noteId }, /at least one change field/i],
@@ -293,7 +295,7 @@ test('annotations reflect openWorldHint, idempotentHint, and readOnlyHint accura
 				readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false,
 			}, name);
 		}
-		for (const name of ['list_note_attachments', 'read_attachment']) {
+		for (const name of ['get_storage_summary', 'list_note_attachments', 'read_attachment']) {
 			assert.deepEqual(tools.get(name).annotations, {
 				readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
 			}, name);

@@ -343,10 +343,10 @@ test('MCP write catalog carries mutation annotations and rejects unsafe note sta
 	try {
 		const tools = (await readonly.handle(request(2, 'tools/list'))).result.tools;
 		const names = new Set(tools.map(tool => tool.name));
-		for (const name of ['get_status', 'list_notebooks', 'list_notes', 'search_notes', 'semantic_search_notes', 'grep_notes', 'read_note', 'list_tags', 'list_trash', 'list_attachment_notes']) assert.ok(names.has(name), name);
+		for (const name of ['get_status', 'get_storage_summary', 'list_notebooks', 'list_notes', 'search_notes', 'semantic_search_notes', 'grep_notes', 'read_note', 'list_tags', 'list_trash', 'list_attachment_notes']) assert.ok(names.has(name), name);
 		for (const name of ['create_note', 'update_note', 'move_note_to_trash', 'create_notebook', 'manage_tags', 'update_notebook', 'move_notebook_to_trash', 'create_tag', 'rename_tag', 'create_attachment', 'update_attachment', 'restore_note', 'restore_notebook']) assert.ok(!names.has(name), name);
 		for (const name of ['list_revisions', 'read_note_revision', 'compare_note_revisions', 'list_conflicts', 'read_conflict', 'list_note_attachments', 'read_attachment']) assert.ok(names.has(name), name);
-		assert.equal(tools.length, 17);
+		assert.equal(tools.length, 18);
 	} finally { readonly.close(); }
 
 	const writable = createSession();
@@ -354,7 +354,7 @@ test('MCP write catalog carries mutation annotations and rejects unsafe note sta
 	try {
 		const tools = (await writable.handle(request(2, 'tools/list'))).result.tools;
 		const byName = new Map(tools.map(tool => [tool.name, tool]));
-		assert.equal(tools.length, 30);
+		assert.equal(tools.length, 31);
 		for (const name of ['grep_notes', 'list_trash', 'list_attachment_notes', 'move_note_to_trash', 'move_notebook_to_trash', 'restore_note', 'restore_notebook']) assert.ok(byName.has(name), name);
 		assert.equal(byName.has('delete_note'), false);
 		assert.equal(byName.has('delete_notebook'), false);
@@ -441,7 +441,7 @@ test('the MCP catalog requires a note revision and renders raster attachments as
 	await ready(session);
 	try {
 		const tools = (await session.handle(request(2, 'tools/list'))).result.tools;
-		assert.equal(tools.length, 30);
+		assert.equal(tools.length, 31);
 		const readSchema = tools.find(tool => tool.name === 'read_note').inputSchema;
 		const updateTool = tools.find(tool => tool.name === 'update_note');
 		const updateSchema = updateTool.inputSchema;

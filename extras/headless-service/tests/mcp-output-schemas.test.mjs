@@ -11,8 +11,8 @@ test('every enabled tool publishes a structured result schema with identity limi
 	try {
 		const readonly = await callOutputSchemaSamples(readonlySession);
 		const writable = await callOutputSchemaSamples(writableSession);
-		assert.equal(readonly.tools.length, 17);
-		assert.equal(writable.tools.length, 30);
+		assert.equal(readonly.tools.length, 18);
+		assert.equal(writable.tools.length, 31);
 		const writableByName = new Map(writable.tools.map(tool => [tool.name, tool]));
 		for (const tool of writable.tools) {
 			const result = writable.results.get(tool.name);
@@ -35,8 +35,8 @@ test('every enabled tool publishes a structured result schema with identity limi
 			assert.deepEqual(counterpart.annotations, tool.annotations, `${tool.name} annotations match across write settings`);
 			assert.deepEqual(counterpart.outputSchema, tool.outputSchema, `${tool.name} output schema matches across write settings`);
 		}
-		assert.equal(readonly.results.size, 17);
-		assert.equal(writable.results.size, 30);
+		assert.equal(readonly.results.size, 18);
+		assert.equal(writable.results.size, 31);
 		for (const name of ['grep_notes', 'list_trash', 'list_attachment_notes']) assert.ok(readonly.results.has(name), `${name} is sampled in read-only mode`);
 		for (const name of ['move_note_to_trash', 'move_notebook_to_trash', 'restore_note', 'restore_notebook']) assert.ok(!readonly.results.has(name), `${name} is omitted in read-only mode`);
 		const listNotebooks = writableByName.get('list_notebooks');
@@ -75,6 +75,11 @@ test('tool output samples preserve nullable history, semantic chunks, and attach
 		const status = results.get('get_status').structuredContent;
 		assert.equal(status.accountEmail, 'alice@example.test');
 		assert.equal(status.accountId, accountId);
+		const storageSummarySchema = schemas.get('get_storage_summary');
+		assert.deepEqual(storageSummarySchema.required, ['notes', 'revisions', 'attachments', 'trash', 'conflicts', 'disk', 'notebooks']);
+		assert.equal(storageSummarySchema.additionalProperties, false);
+		assert.deepEqual(storageSummarySchema.properties.disk.properties.semantic_index_bytes, { type: ['integer', 'null'], minimum: 0 });
+		assert.equal(results.get('get_storage_summary').structuredContent.disk.semantic_index_bytes, null);
 		assert.deepEqual(schemas.get('get_status').properties.accountEmail.type, ['string', 'null']);
 		assert.ok(schemas.get('get_status').required.includes('accountEmail'));
 		const syncSchema = schemas.get('get_status').properties.sync;
