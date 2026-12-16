@@ -60,6 +60,7 @@ function fixture(options = {}) {
 		'./headless/trash': () => ({}),
 		'./headless/attachmentReferences': () => ({}),
 		'./headless/queryPages': { default: () => ({}), __esModule: true },
+		'./headless/storage': { createHeadlessStorageActions: () => ({ storageSummary: async () => ({}) }) },
 		'./headless/diagnostics': {
 			logHeadlessInfo: (...args) => diagnostics.push(args),
 			logHeadlessError: (...args) => diagnostics.push(args),
@@ -137,6 +138,7 @@ test('headless application wires one owner: initialize, listen, drain sync/worke
 	assert.equal(app.backgroundServicesEnabled(), false);
 	assert.deepEqual(diagnostics, [['startup', 'private-api-ready'], ['shutdown', 'started'], ['shutdown', 'completed']]);
 	assert.equal(typeof clipper.actions.headless().prepareAttachmentRead, 'function');
+	assert.equal(typeof clipper.actions.headless().storageSummary, 'function');
 	const summary = await clipper.actions.headless().status();
 	assert.equal(summary.sync.pending, false);
 	assert.equal(summary.accountEmail, 'server@example.invalid');

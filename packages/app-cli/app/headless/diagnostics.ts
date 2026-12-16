@@ -41,7 +41,7 @@ const explanations: Record<string, string> = {
 const errorTypes = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'URIError', 'AggregateError', 'AbortError', 'FetchError', 'JoplinError', 'JoplinApiError']);
 
 /** Known source modules whose locations are useful without revealing absolute paths or function names. */
-const stackModules = new Set(['main', 'app', 'status', 'diagnostics', 'config', 'profile', 'sqlCipher', 'DatabaseDriver', 'HeadlessSyncScheduler', 'runService', 'attachmentRead', 'command-sync', 'command-e2ee', 'JoplinServerApi', 'Synchronizer', 'DecryptionWorker', 'EncryptionService', 'database', 'database-driver-node', 'file-api-driver-joplinServer', 'registry']);
+const stackModules = new Set(['main', 'app', 'status', 'storage', 'diagnostics', 'config', 'profile', 'sqlCipher', 'DatabaseDriver', 'HeadlessSyncScheduler', 'runService', 'attachmentRead', 'command-sync', 'command-e2ee', 'JoplinServerApi', 'Synchronizer', 'DecryptionWorker', 'EncryptionService', 'database', 'database-driver-node', 'file-api-driver-joplinServer', 'registry']);
 
 /** The independent logger accepts only values selected by this module, never original errors. */
 let diagnosticLogger: Logger | null = null;

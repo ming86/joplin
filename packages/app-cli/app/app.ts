@@ -41,6 +41,7 @@ import createHeadlessConflictActions from './headless/conflicts';
 import createHeadlessTrashActions from './headless/trash';
 import createHeadlessAttachmentReferenceActions from './headless/attachmentReferences';
 import createHeadlessQueryPageActions from './headless/queryPages';
+import { createHeadlessStorageActions } from './headless/storage';
 import { initializeHeadlessDiagnostics, logHeadlessError, logHeadlessInfo, flushHeadlessDiagnostics } from './headless/diagnostics';
 
 type FolderOrNoteType = ModelType.Note | ModelType.Folder | 'folderOrNote';
@@ -132,6 +133,7 @@ export class Application extends BaseApplication {
 			createHeadlessTrashActions(),
 			createHeadlessAttachmentReferenceActions(),
 			createHeadlessQueryPageActions(),
+			createHeadlessStorageActions(),
 		);
 		clipper.initialize(createHeadlessActionApi(
 			() => ({ ...this.store().getState(), syncPending: reg.syncSchedulingPending() ?? this.store().getState().syncPending }),
