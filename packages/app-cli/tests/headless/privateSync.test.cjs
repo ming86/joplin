@@ -19,7 +19,10 @@ function serverApi(shim) {
 		'@joplin/utils/Logger': logger,
 		'./services/joplinServer/personalizedUserContentBaseUrl': {},
 		'./net-utils': {},
-		'./services/joplinCloudUtils': { getApplicationInformation: async () => ({ platform: 'linux', type: 'cli' }) },
+		'./services/joplinCloudUtils': {
+			getApplicationInformation: async () => ({ platform: 'linux', type: 'cli' }),
+			getUserAgent: () => 'Joplin/test (CLI; linux)',
+		},
 		'query-string': {},
 	}).default;
 }

@@ -17,6 +17,8 @@ export enum StartState {
 
 type ClipperDispatch = (action: { type: string; [key: string]: unknown })=> void;
 
+export const redactRequestUrl = (requestUrl: string) => requestUrl.replace(/([?&]token=)[^&]*/g, '$1***');
+
 // The pairing endpoints hand out the permanent API token without requiring one,
 // so they must not be callable from a website. The extension calls them from an
 // extension origin; a web page carries an http(s) origin. No-Origin requests
@@ -218,9 +220,9 @@ export default class ClipperServer {
 				}
 			};
 
-			this.logger().info(`Request: ${request.method} ${request.url}`);
-
 			const url = urlParser.parse(request.url, true);
+
+			this.logger().info(`Request: ${request.method} ${redactRequestUrl(request.url)}`);
 
 			if (Setting.value('isHeadless') && isPairingPath(url.pathname)) {
 				writeResponse(403, { error: 'Pairing is disabled for headless profiles. Provision the private API token out of band.' });
@@ -273,7 +275,7 @@ export default class ClipperServer {
 					});
 				} else {
 					if (request.method === 'POST' || request.method === 'PUT') {
-						// Decode incrementally so multibyte characters split across request chunks stay intact.
+						// Decode incrementally so multi-byte characters split across request chunks stay intact.
 						// ClipperServer.test.ts splits an emoji across writes; per-chunk Buffer coercion corrupts it.
 						request.setEncoding('utf8');
 						let body = '';

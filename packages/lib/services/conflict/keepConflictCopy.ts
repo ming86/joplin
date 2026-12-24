@@ -1,6 +1,5 @@
 import Note from '../../models/Note';
 import Folder from '../../models/Folder';
-import ConflictNoteState from '../../models/ConflictNoteState';
 import Logger from '@joplin/utils/Logger';
 import { CannotWriteReason } from './finishConflictResolution';
 
@@ -58,7 +57,9 @@ export default async (conflictNoteId: string): Promise<KeepResult> => {
 	if (original.deleted_time || folder.deleted_time) {
 		return { status: KeepStatus.CannotWrite, noteId: conflictNoteId, reason: CannotWriteReason.Trashed };
 	}
-
+	if (note.encryption_applied) {
+		return { status: KeepStatus.CannotWrite, noteId: conflictNoteId, reason: CannotWriteReason.Encrypted };
+	}
 	const baseTitle = note.title ?? '';
 	const taken = await Note.titlesLike(`${escapeForLike(baseTitle)} (${suffix}%`);
 	const title = titleForCopy(baseTitle, taken);
@@ -74,12 +75,6 @@ export default async (conflictNoteId: string): Promise<KeepResult> => {
 	} catch (error) {
 		logger.warn('Could not keep the conflict note', conflictNoteId, error);
 		return { status: KeepStatus.CannotWrite, noteId: conflictNoteId, reason: CannotWriteReason.SaveFailed, errorMessage: error.message };
-	}
-
-	try {
-		await ConflictNoteState.deleteByNoteIds([note.id]);
-	} catch (error) {
-		logger.warn('Could not delete the conflict state of the kept note', note.id, error);
 	}
 
 	return { status: KeepStatus.Ok, noteId: note.id, title };

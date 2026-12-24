@@ -16,6 +16,8 @@ export class UserSideValidationError extends Error {
 	}
 }
 
+export class StaleSaveError extends Error {}
+
 // New code should make use of this enum
 export enum ModelType {
 	Note = 1,
@@ -35,7 +37,6 @@ export enum ModelType {
 	SmartFilter = 15,
 	Command = 16,
 	NoteEmbedding = 17,
-	ConflictNoteState = 18,
 	ChatConversation = 19,
 	ChatMessage = 20,
 }
@@ -99,7 +100,6 @@ class BaseModel {
 		['TYPE_SMART_FILTER', ModelType.SmartFilter],
 		['TYPE_COMMAND', ModelType.Command],
 		['TYPE_NOTE_EMBEDDING', ModelType.NoteEmbedding],
-		['TYPE_CONFLICT_NOTE_STATE', ModelType.ConflictNoteState],
 		['TYPE_CHAT_CONVERSATION', ModelType.ChatConversation],
 		['TYPE_CHAT_MESSAGE', ModelType.ChatMessage],
 	];
@@ -123,7 +123,6 @@ class BaseModel {
 	public static TYPE_SMART_FILTER = ModelType.SmartFilter;
 	public static TYPE_COMMAND = ModelType.Command;
 	public static TYPE_NOTE_EMBEDDING = ModelType.NoteEmbedding;
-	public static TYPE_CONFLICT_NOTE_STATE = ModelType.ConflictNoteState;
 	public static TYPE_CHAT_CONVERSATION = ModelType.ChatConversation;
 	public static TYPE_CHAT_MESSAGE = ModelType.ChatMessage;
 
@@ -608,7 +607,14 @@ class BaseModel {
 
 			query = Database.insertQuery(this.tableName(), o);
 		} else {
-			const where = { id: o.id };
+			const where = { ...options.expectedValues, id: o.id };
+			if (options.expectedValues) {
+				for (const [field, value] of Object.entries(options.expectedValues)) {
+					if (field === 'id' || !this.hasField(field) || (typeof value !== 'string' && typeof value !== 'number')) {
+						throw new Error(`Invalid conditional save field: ${field}`);
+					}
+				}
+			}
 			const temp = { ...o };
 			delete temp.id;
 
@@ -706,7 +712,15 @@ class BaseModel {
 				queries = queries.concat(options.nextQueries);
 			}
 
-			await this.db().transactionExecBatch(queries);
+			if (options.expectedValues) {
+				if (isNew || queries.length !== 1) throw new Error('Conditional saves require a single update query');
+				// The condition and write must be one SQL statement. A read immediately
+				// before the write still leaves a window for another editor or sync.
+				const updated = await this.db().selectOne(`${saveQuery.sql} RETURNING id`, saveQuery.params);
+				if (!updated) throw new StaleSaveError(`Item changed before it could be saved: ${modelId}`);
+			} else {
+				await this.db().transactionExecBatch(queries);
+			}
 
 			o = { ...o };
 			if (modelId) o.id = modelId;

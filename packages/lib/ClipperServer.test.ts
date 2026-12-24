@@ -1,4 +1,4 @@
-import ClipperServer, { isAllowedPairingOrigin, isPairingPath } from './ClipperServer';
+import ClipperServer, { isAllowedPairingOrigin, isPairingPath, redactRequestUrl } from './ClipperServer';
 import Folder from './models/Folder';
 import Setting from './models/Setting';
 import { setupDatabaseAndSynchronizer, switchClient } from './testing/test-utils';
@@ -128,5 +128,14 @@ describe('ClipperServer', () => {
 		} finally {
 			await server.stop();
 		}
+	});
+
+	test.each([
+		['/notes?token=secret&fields=id,title', '/notes?token=***&fields=id,title'],
+		['/notes?fields=id&token=secret', '/notes?fields=id&token=***'],
+		['/notes?mytoken=abc', '/notes?mytoken=abc'],
+		['/mcp', '/mcp'],
+	])('should mask the token in logged URL %s', (requestUrl, expected) => {
+		expect(redactRequestUrl(requestUrl)).toBe(expected);
 	});
 });

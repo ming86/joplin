@@ -122,6 +122,9 @@ describe('RevisionService.noteLock', () => {
 		const revisions = await Revision.allByType(BaseModel.TYPE_NOTE, note.id);
 		expect(revisions.length).toBe(2);
 		expect(revisions[1].is_locked).toBe(1);
+		// Standalone, since a diff against the previous ciphertext could not be rebuilt once that revision moves to another key.
+		expect(revisions[1].parent_id).toBe('');
+		expect(Revision.applyTextPatch('', revisions[1].body_diff)).toBe((await Note.load(note.id)).body);
 	});
 
 	it('captures an unlocked source after locked history and keeps its edit history atomic and ordered', async () => {

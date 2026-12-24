@@ -12,6 +12,7 @@ import { isSqlite } from '../db';
 import { ModelType } from '@joplin/lib/BaseModel';
 import { Item } from '../services/database/types';
 import { NoteEntity } from '@joplin/lib/services/database/types';
+import Logger, { LogLevel } from '@joplin/utils/Logger';
 
 // Gives user1 access to a note shared by user2, and to their own private note with the same name. The API no longer
 // allows getting into this state, but accounts that got into it before still have it.
@@ -753,10 +754,16 @@ describe('ItemModel', () => {
 			content: Buffer.from('original'),
 		});
 
+		const logSpy = jest.spyOn(Logger.prototype, 'log');
+
 		const savedItem = await models().item().saveForUser(user1.id, {
 			name,
 			content: Buffer.from('retried'),
 		});
+
+		// The recovered constraint error must not be logged, as it counts towards error alerts
+		expect(logSpy.mock.calls.filter(call => call[0] === LogLevel.Error)).toEqual([]);
+		logSpy.mockRestore();
 
 		const allItems = await models().item().all();
 		expect(allItems.length).toBe(1);
@@ -816,6 +823,20 @@ describe('ItemModel', () => {
 
 		expect(savedItem.id).toBe(privateItem.id);
 		expect((await models().item().load(sharedItem.id)).owner_id).toBe(user2.id);
+	});
+
+	test('should only find the user\'s own items for names that cannot be shared', async () => {
+		const { user1, user2, name, sharedItem, privateItem } = await createSharedAndPrivateCopies();
+		const ownInfo = await models().item().saveForUser(user1.id, { name: 'info.json', content: Buffer.from('user1') });
+		await msleep(2);
+		const otherInfo = await models().item().saveForUser(user2.id, { name: 'info.json', content: Buffer.from('user2') });
+		// The API no longer allows sharing such files, but accounts shared before that may still have access to them
+		await db()('user_items').insert({ user_id: user1.id, item_id: otherInfo.id, created_time: Date.now(), updated_time: Date.now() });
+
+		const items = await models().item().loadByNames(user1.id, ['info.json', name]);
+
+		expect(items.map(i => i.id).sort()).toEqual([ownInfo.id, sharedItem.id, privateItem.id].sort());
+		expect((await models().item().loadByName(user1.id, 'info.json')).id).toBe(ownInfo.id);
 	});
 
 });

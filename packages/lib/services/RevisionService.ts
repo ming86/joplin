@@ -10,7 +10,6 @@ import BaseService from './BaseService';
 import { _ } from '../locale';
 import { ItemChangeEntity, NoteEntity, RevisionEntity } from './database/types';
 import Logger from '@joplin/utils/Logger';
-import isNoteLockEnabled from './noteLock/isNoteLockEnabled';
 import NoteLockNote from './noteLock/NoteLockNote';
 import { MarkupLanguage } from '../../renderer';
 import { substrWithEllipsis } from '../string-utils';
@@ -126,14 +125,14 @@ export default class RevisionService extends BaseService {
 
 	/** Whether native history must start with full contents instead of depending on the previous revision. */
 	public startsNewRevisionChain(note: NoteEntity, parent: RevisionEntity): boolean {
-		return !parent || !!parent.is_locked !== !!note.is_locked || (isNoteLockEnabled() && NoteLockNote.isLocked(note));
+		return !parent || !!parent.is_locked !== !!note.is_locked || NoteLockNote.isLocked(note);
 	}
 
 	/** Build an unsaved native diff or standalone lock snapshot; null means no tracked diff remains. */
 	public prepareNoteRevision(note: NoteEntity, parent: RevisionEntity, parentContent: RevisionContent, itemUpdatedTime = note.updated_time): RevisionEntity {
 		const content = this.noteRevisionContent(note);
-		// Lock transitions sever ancestry even with the feature off. With it on, ciphertext
-		// snapshots always stand alone so clearing plaintext history cannot orphan them.
+		// Lock transitions and locked snapshots always stand alone, even with the feature flag off,
+		// so ciphertext is never diffed against another revision and clearing plaintext history cannot orphan it.
 		const startsNewChain = this.startsNewRevisionChain(note, parent);
 		const base = startsNewChain ? null : parentContent;
 		const revision: RevisionEntity = {
@@ -162,9 +161,7 @@ export default class RevisionService extends BaseService {
 		try {
 			const parentRev = parentRevId ? await Revision.load(parentRevId) : await Revision.latestRevision(BaseModel.TYPE_NOTE, note.id);
 
-			const lockStateChanged = parentRev && !!parentRev.is_locked !== !!note.is_locked;
-			const lockedSnapshot = isNoteLockEnabled() && NoteLockNote.isLocked(note);
-			if (parentRev && (!lockStateChanged || lockedSnapshot) && !bypassInterval && Date.now() - parentRev.updated_time < Setting.value('revisionService.intervalBetweenRevisions')) return null;
+			if (parentRev && !bypassInterval && Date.now() - parentRev.updated_time < Setting.value('revisionService.intervalBetweenRevisions')) return null;
 			const parentContent = this.startsNewRevisionChain(note, parentRev) ? null : await Revision.mergeDiffs(parentRev);
 			const output = this.prepareNoteRevision(note, parentRev, parentContent);
 			return output ? Revision.save(output) : null;

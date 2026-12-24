@@ -29,9 +29,9 @@ function fixture() {
 	].map(name => [name, {}]));
 	Object.assign(mocks, {
 		'sprintf-js': require('sprintf-js'),
+		'../ArrayUtils': { unique: values => [...new Set(values)] },
 		'../BaseModel': { default: BaseModel, __esModule: true },
 		'./ItemChange': { SOURCE_SYNC: 2 },
-		'./ConflictNoteState': { deleteByNoteIds: async () => {} },
 		'./utils/readOnly': { needsShareReadOnlyChecks: () => false },
 	});
 	const BaseItem = load('packages/lib/models/BaseItem.ts', mocks).default;
