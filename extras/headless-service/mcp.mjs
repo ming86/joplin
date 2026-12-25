@@ -6,16 +6,20 @@ import { openMcpRuntime } from './src/semantic/runtime.mjs';
 import { createMcpSession } from './src/mcp/session.mjs';
 import { serveStdio } from './src/mcp/stdio.mjs';
 import { createPayloadCapacity } from './src/payload-capacity.mjs';
+import { openUsageLog, parseUsageLogConfig } from './src/mcp/usage-log.mjs';
 export { createMcpSession } from './src/mcp/session.mjs';
 
 async function main() {
 	let runtime;
+	let usageLog;
 	try {
 		if (process.argv.length !== 3) throw new ServiceError('usage_node_mcp_mjs_absolute_config_path');
+		const usageLogConfig = parseUsageLogConfig(process.env);
 		runtime = await openMcpRuntime(process.argv[2]);
+		usageLog = await openUsageLog(usageLogConfig);
 		const { service, allowWrites, allowAttachmentWrites, semanticEnabled } = runtime;
 		const payloadCapacity = createPayloadCapacity();
-		const transport = serveStdio(createMcpSession(service, { allowWrites, allowAttachmentWrites, semanticEnabled, payloadCapacity }), { payloadCapacity });
+		const transport = serveStdio(createMcpSession(service, { allowWrites, allowAttachmentWrites, semanticEnabled, payloadCapacity }), { payloadCapacity, usageLog });
 		const stop = () => { void transport.close(); };
 		process.once('SIGTERM', stop); process.once('SIGINT', stop);
 		const result = await transport.done;
@@ -27,6 +31,7 @@ async function main() {
 		console.error(`MCP startup failed: ${error instanceof ServiceError ? error.code : 'configuration_or_transport_error'}`);
 		process.exitCode = 1;
 	} finally {
+		try { await usageLog?.close(); } catch { console.error('MCP usage log shutdown failed'); process.exitCode = 1; }
 		try { await runtime?.close(); } catch { console.error('MCP semantic shutdown failed'); process.exitCode = 1; }
 	}
 }

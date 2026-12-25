@@ -5,6 +5,7 @@ import { createNoteFileResources } from './note-file-resources.mjs';
 import { logOperationError } from '../diagnostics.mjs';
 import { createPayloadCapacity } from '../payload-capacity.mjs';
 import { ServiceError } from '../errors.mjs';
+import { performance } from 'node:perf_hooks';
 
 /** Bound active POST work; eight distinct-note edits pass the local encrypted-core workload. This is an operational ceiling, not an MCP limit. */
 const maxDispatches = 8;
@@ -160,9 +161,10 @@ function capacityError(id, error) {
  * @param {number} [options.listenPort=0] Listener port.
  * @param {string[]} [options.allowedOrigins=[]] Exact permitted HTTP(S) origins.
  * @param {object} [options.payloadCapacity] Process-owned payload allowance.
+ * @param {object} [options.usageLog] Optional usage logger created by openUsageLog().
  * @returns {Promise<object>} Listener address and close operation.
  */
-export async function startMcpHttpServer({ service, allowWrites = false, allowAttachmentWrites = true, semanticEnabled, bearerToken, listenHost = '127.0.0.1', listenPort = 0, allowedOrigins = [], payloadCapacity = createPayloadCapacity() }) {
+export async function startMcpHttpServer({ service, allowWrites = false, allowAttachmentWrites = true, semanticEnabled, bearerToken, listenHost = '127.0.0.1', listenPort = 0, allowedOrigins = [], payloadCapacity = createPayloadCapacity(), usageLog }) {
 	if (typeof allowWrites !== 'boolean' || typeof allowAttachmentWrites !== 'boolean') throw new Error('invalid_mcp_write_flags');
 	if (typeof bearerToken !== 'string' || !bearerToken || /\s/.test(bearerToken)) throw new Error('invalid_mcp_http_token');
 	if (!Number.isInteger(listenPort) || listenPort < 0 || listenPort > 65535) throw new Error('invalid_mcp_http_port');
@@ -184,6 +186,36 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 	const pending = new Set();
 	let closing = false;
 	let closePromise;
+
+	/** Record one authenticated /mcp exchange synchronously before payload owners release. */
+	function recordUsage(req, startedAt, { status, message, response, httpRejection, responseBytes = 0, cancelled = false }) {
+		if (!usageLog) return;
+		usageLog.record({
+			transport: 'http',
+			httpStatus: status,
+			headers: req.headers,
+			message,
+			response,
+			httpRejection,
+			responseBytes,
+			elapsedMs: performance.now() - startedAt,
+			cancelled,
+		});
+	}
+
+	/** Send a JSON reply while logging pre-session transport or RPC rejections once. */
+	function respondLogged(req, res, startedAt, status, value, { headers = {}, message, httpRejection } = {}) {
+		const json = typeof value === 'string' ? value : JSON.stringify(value);
+		const responseBytes = Buffer.byteLength(json, 'utf8');
+		recordUsage(req, startedAt, {
+			status,
+			message,
+			response: httpRejection ? undefined : value,
+			httpRejection,
+			responseBytes,
+		});
+		respond(res, status, json, headers);
+	}
 
 	/** Send fixed transport errors or pre-serialized protocol output without writing to lost clients. */
 	function respond(res, status, value, headers = {}) {
@@ -222,10 +254,17 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 			return;
 		}
 		if (req.method !== 'POST') return respond(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+		const startedAt = performance.now();
 		if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(req.headers['content-type'] ?? '')
-			|| (req.headers['content-encoding'] !== undefined && req.headers['content-encoding'].toLowerCase() !== 'identity')) return respond(res, 415, { error: 'json_required' });
-		if (!acceptsJson(req.headers.accept)) return respond(res, 406, { error: 'json_response_required' });
-		if (admissions >= maxDispatches) return respond(res, 503, { error: 'too_many_requests' });
+			|| (req.headers['content-encoding'] !== undefined && req.headers['content-encoding'].toLowerCase() !== 'identity')) {
+			return respondLogged(req, res, startedAt, 415, { error: 'json_required' }, { httpRejection: { status: 415, code: 'json_required' } });
+		}
+		if (!acceptsJson(req.headers.accept)) {
+			return respondLogged(req, res, startedAt, 406, { error: 'json_response_required' }, { httpRejection: { status: 406, code: 'json_response_required' } });
+		}
+		if (admissions >= maxDispatches) {
+			return respondLogged(req, res, startedAt, 503, { error: 'too_many_requests' }, { httpRejection: { status: 503, code: 'too_many_requests' } });
+		}
 		admissions++;
 		const requestPayload = payloadCapacity.createOwner({ operation: 'http_mcp', stage: 'request_body' });
 		const responsePayload = payloadCapacity.createOwner({ operation: 'http_mcp', stage: 'response' });
@@ -245,29 +284,40 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 				// Flush the error, then close instead of draining an unbounded rejected body.
 				res.once('finish', () => req.socket?.destroy());
 				const headers = { Connection: 'close' };
-				if (error instanceof ServiceError && error.code === 'resource_capacity_exceeded') return respond(res, 503, capacityError(null, error), headers);
-				return respond(res, closing ? 503 : 400, closing ? { error: 'server_closing' } : rpcError(null, -32700, 'Parse error'), headers);
+				if (error instanceof ServiceError && error.code === 'resource_capacity_exceeded') {
+					return respondLogged(req, res, startedAt, 503, capacityError(null, error), { headers });
+				}
+				if (closing) {
+					return respondLogged(req, res, startedAt, 503, { error: 'server_closing' }, { headers, httpRejection: { status: 503, code: 'server_closing' } });
+				}
+				return respondLogged(req, res, startedAt, 400, rpcError(null, -32700, 'Parse error'), { headers });
 			}
 			finally { collectors.delete(collector); }
 			const kind = envelopeKind(message);
-			if (!kind) return respond(res, 400, rpcError(null, -32600, 'Invalid Request'));
-			if (version !== undefined && !protocolVersions.includes(version)) return respond(res, 400, unsupportedProtocolVersion(message.id ?? null, version));
+			if (!kind) return respondLogged(req, res, startedAt, 400, rpcError(null, -32600, 'Invalid Request'), { message });
+			if (version !== undefined && !protocolVersions.includes(version)) {
+				return respondLogged(req, res, startedAt, 400, unsupportedProtocolVersion(message.id ?? null, version), { message });
+			}
 			const modern = version === modernProtocolVersion || message.params?._meta?.['io.modelcontextprotocol/protocolVersion'] === modernProtocolVersion;
-			if (modern && kind !== 'request') return respond(res, 400, rpcError(message.id ?? null, -32600, 'Invalid Request'));
+			if (modern && kind !== 'request') return respondLogged(req, res, startedAt, 400, rpcError(message.id ?? null, -32600, 'Invalid Request'), { message });
 			if (version === modernProtocolVersion) {
 				const metadata = message.params?._meta;
 				// The header can select modern behavior even when the body cannot select it in the session.
 				if (!record(metadata) || typeof metadata['io.modelcontextprotocol/protocolVersion'] !== 'string'
 					|| !record(metadata['io.modelcontextprotocol/clientCapabilities'])) {
-					return respond(res, 400, rpcError(message.id ?? null, -32602, 'Invalid request metadata'));
+					return respondLogged(req, res, startedAt, 400, rpcError(message.id ?? null, -32602, 'Invalid request metadata'), { message });
 				}
 			}
 			if (modern && !modernHeadersMatch(req.headers, message)) {
-				return respond(res, 400, rpcError(message.id ?? null, -32020, 'Header mismatch'));
+				return respondLogged(req, res, startedAt, 400, rpcError(message.id ?? null, -32020, 'Header mismatch'), { message });
 			}
-			if (version === undefined && message.method !== 'initialize') return respond(res, 400, { error: 'protocol_version_required' });
+			if (version === undefined && message.method !== 'initialize') {
+				return respondLogged(req, res, startedAt, 400, { error: 'protocol_version_required' }, { message, httpRejection: { status: 400, code: 'protocol_version_required' } });
+			}
 			if (kind === 'response') return respond(res, 202);
-			if (closing) return respond(res, 503, { error: 'server_closing' });
+			if (closing) {
+				return respondLogged(req, res, startedAt, 503, { error: 'server_closing' }, { message, httpRejection: { status: 503, code: 'server_closing' } });
+			}
 			const session = createMcpSession(service, { stateless: true, noteFileResources, payloadCapacity, catalog });
 			sessions.add(session);
 			try {
@@ -275,13 +325,22 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 				const response = await session.handle(message, { requestPayload, responsePayload });
 				if (kind === 'notification') return respond(res, 202);
 				const json = JSON.stringify(response);
-				const errorCode = response.error?.code;
+				const responseBytes = Buffer.byteLength(json, 'utf8');
+				const errorCode = response?.error?.code;
 				const status = errorCode === -32022 ? 400 : modern && errorCode === -32601 ? 404 : modern && errorCode === -32602 ? 400 : 200;
+				if (message.method !== 'ping') {
+					recordUsage(req, startedAt, { status, message, response, responseBytes, cancelled: response === null });
+				}
 				respond(res, status, json);
 			} catch (error) {
 				logOperationError(error, { operation: 'http_mcp' });
-				respond(res, 200, error instanceof ServiceError && error.code === 'resource_capacity_exceeded'
-					? capacityError(message.id ?? null, error) : rpcError(message.id ?? null, -32603, 'Internal error'));
+				const errorResponse = error instanceof ServiceError && error.code === 'resource_capacity_exceeded'
+					? capacityError(message.id ?? null, error) : rpcError(message.id ?? null, -32603, 'Internal error');
+				const json = JSON.stringify(errorResponse);
+				if (message.method !== 'ping') {
+					recordUsage(req, startedAt, { status: 200, message, response: errorResponse, responseBytes: Buffer.byteLength(json, 'utf8') });
+				}
+				respond(res, 200, json);
 			}
 			finally { session.close(); sessions.delete(session); }
 		} finally {
@@ -329,17 +388,25 @@ export async function startMcpHttpServer({ service, allowWrites = false, allowAt
 			for (const session of sessions) session.close();
 			for (const controller of probes) controller.abort();
 			closePromise = new Promise(resolve => {
+				const deadline = Date.now() + shutdownMs;
+				let finalized = false;
+				/** Close shared export state and flush usage logs once server work finishes or hits the deadline. */
+				const finalize = async () => {
+					if (finalized) return;
+					finalized = true;
+					clearTimeout(timer);
+					noteFileResources.close();
+					await usageLog?.close(Math.max(0, Math.min(4000, deadline - Date.now())));
+					resolve();
+				};
 				const timer = setTimeout(() => {
 					server.closeAllConnections();
-					noteFileResources.close();
-					resolve();
+					void finalize();
 				}, shutdownMs);
 				const stopped = new Promise(done => server.close(done));
 				server.closeIdleConnections();
 				void Promise.allSettled([stopped, ...pending]).then(() => {
-					clearTimeout(timer);
-					noteFileResources.close();
-					resolve();
+					void finalize();
 				});
 			});
 			return closePromise;

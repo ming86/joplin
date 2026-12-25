@@ -4,10 +4,12 @@ import { pathToFileURL } from 'node:url';
 import { ServiceError } from './index.mjs';
 import { openMcpRuntime } from './src/semantic/runtime.mjs';
 import { startMcpHttpServer } from './src/mcp/http.mjs';
+import { openUsageLog, parseUsageLogConfig } from './src/mcp/usage-log.mjs';
 
 /** Run the stateless HTTP transport from one absolute configuration file. */
 async function main() {
 	let runtime;
+	let usageLog;
 	let server;
 	let closeServerPromise;
 	let stopStarted = false;
@@ -28,8 +30,10 @@ async function main() {
 		if (process.argv.length !== 3 || !path.isAbsolute(process.argv[2])) {
 			throw new ServiceError('usage_node_mcp_http_mjs_absolute_config_path');
 		}
+		const usageLogConfig = parseUsageLogConfig(process.env);
 		runtime = await openMcpRuntime(process.argv[2], { transport: 'http' });
-		server = await startMcpHttpServer({ service: runtime.service, allowWrites: runtime.allowWrites, allowAttachmentWrites: runtime.allowAttachmentWrites, semanticEnabled: runtime.semanticEnabled, ...runtime.httpConfig });
+		usageLog = await openUsageLog(usageLogConfig);
+		server = await startMcpHttpServer({ service: runtime.service, allowWrites: runtime.allowWrites, allowAttachmentWrites: runtime.allowAttachmentWrites, semanticEnabled: runtime.semanticEnabled, ...runtime.httpConfig, usageLog });
 		process.once('SIGTERM', stop);
 		process.once('SIGINT', stop);
 		await stopped;
@@ -47,6 +51,7 @@ async function main() {
 			// A signal-driven close reports its failure once in stop().
 			if (!stopStarted) { console.error('MCP HTTP shutdown failed'); process.exitCode = 1; }
 		}
+		try { await usageLog?.close(); } catch { console.error('MCP usage log shutdown failed'); process.exitCode = 1; }
 		try { await runtime?.close(); } catch { console.error('MCP semantic shutdown failed'); process.exitCode = 1; }
 	}
 }

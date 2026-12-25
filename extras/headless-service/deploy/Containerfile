@@ -103,7 +103,7 @@ FROM node:${NODE_VERSION}-trixie-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libsecret-1-0 libssl3t64 tini \
     && rm -rf /var/lib/apt/lists/* \
-    && install -d -o node -g node -m 0700 /data /data/profile /data/semantic
+    && install -d -o node -g node -m 0700 /data /data/profile /data/semantic /data/telemetry
 
 WORKDIR /app
 COPY --from=builder /app /app
