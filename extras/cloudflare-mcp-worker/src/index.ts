@@ -1,7 +1,7 @@
 import OAuthProvider, { insufficientScope, OAuthError, type OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
-import { authHandler, MCP_SCOPE } from './auth-handler';
+import { authHandler, MCP_SCOPE, type AuthorizedProps } from './auth-handler';
 import type { Bindings, Env } from './env';
-import { isAllowedGoogleIdentity, type GoogleIdentity } from './google-oidc';
+import { isAllowedGoogleIdentity } from './google-oidc';
 import { log } from './logger';
 import { mcpForwarder } from './mcp-forwarder';
 import { reserveOAuthWrite } from './oauth-write-budget';
@@ -32,6 +32,35 @@ const BLOCKED_REDIRECT_URI_SCHEMES = new Set([
 	'ftp', 'ftps', 'smb', 'tel', 'sms', 'ssh', 'ws', 'wss', 'about',
 	'chrome', 'edge', 'safari', 'view-source', 'itms-services',
 ]);
+
+/** Maximum number of legacy OAuth client names cached per Worker isolate. */
+const CLIENT_NAME_CACHE_LIMIT = 64;
+
+/** Bounded FIFO cache mapping legacy client IDs to looked-up names (or null for negative hits). */
+const legacyClientNameCache = new Map<string, string | null>();
+
+/**
+ * Resolve the OAuth client name from grant props when recorded at authorization time,
+ * or fall back to a best-effort, bounded in-isolate cached lookup for legacy grants.
+ */
+async function resolveClientName(props: AuthorizedProps, clientId: string | undefined, bindings: Env): Promise<string | null> {
+	if (Object.hasOwn(props, 'clientName')) return props.clientName ?? null;
+	if (!clientId) return null;
+	if (legacyClientNameCache.has(clientId)) return legacyClientNameCache.get(clientId) ?? null;
+	try {
+		const client = await bindings.OAUTH_PROVIDER.lookupClient(clientId);
+		const resolved = typeof client?.clientName === 'string' ? client.clientName : null;
+		if (!legacyClientNameCache.has(clientId) && legacyClientNameCache.size >= CLIENT_NAME_CACHE_LIMIT) {
+			const oldestKey = legacyClientNameCache.keys().next().value;
+			if (oldestKey !== undefined) legacyClientNameCache.delete(oldestKey);
+		}
+		legacyClientNameCache.set(clientId, resolved);
+		return resolved;
+	} catch {
+		log.warn('oauth_client_lookup_failed');
+		return null;
+	}
+}
 
 /** Return a plain-text error response with consistent non-cacheable security headers. */
 function plainError(status: number, message: string, extraHeaders?: HeadersInit): Response {
@@ -118,14 +147,16 @@ function createProvider(env: Bindings, onRegistrationBudgetDenied: (retryAfterSe
 		apiRoute: `${env.PUBLIC_URL}/mcp`,
 		apiHandler: {
 			async fetch(request, bindings, ctx) {
-				const identity = ctx.props as GoogleIdentity | undefined;
+				const identity = ctx.props as AuthorizedProps | undefined;
 				if (!identity || typeof identity.email !== 'string' || !isAllowedGoogleIdentity(identity, bindings.ALLOWED_GOOGLE_EMAIL)) {
 					return plainError(403, 'Access denied.');
 				}
-				const auth = (ctx as OAuthResourceContext<GoogleIdentity>).auth;
+				const auth = (ctx as OAuthResourceContext<AuthorizedProps>).auth;
 				if (!auth) return plainError(403, 'Access denied.');
 				if (!auth.scope.includes(MCP_SCOPE)) return insufficientScope(auth, [MCP_SCOPE]);
-				return mcpForwarder(request, bindings);
+				const clientId = auth.clientId;
+				const clientName = await resolveClientName(identity, clientId, bindings);
+				return mcpForwarder(request, bindings, { clientId, clientName });
 			},
 		},
 		defaultHandler: { fetch: authHandler },
@@ -160,7 +191,7 @@ function createProvider(env: Bindings, onRegistrationBudgetDenied: (retryAfterSe
 			}
 		},
 		tokenExchangeCallback({ props }) {
-			if (!isAllowedGoogleIdentity(props as GoogleIdentity, env.ALLOWED_GOOGLE_EMAIL)) {
+			if (!isAllowedGoogleIdentity(props as AuthorizedProps, env.ALLOWED_GOOGLE_EMAIL)) {
 				throw new OAuthError('invalid_grant', { description: 'Account is not authorized' });
 			}
 		},

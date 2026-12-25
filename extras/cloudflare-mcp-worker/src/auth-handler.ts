@@ -1,11 +1,17 @@
 import { AuthorizationError, authorizationErrorRedirect, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import type { Env } from './env';
-import { GoogleJwksError, isAllowedGoogleIdentity, verifyGoogleIdToken } from './google-oidc';
+import { GoogleJwksError, isAllowedGoogleIdentity, verifyGoogleIdToken, type GoogleIdentity } from './google-oidc';
 import { log } from './logger';
 import { reserveOAuthWrite } from './oauth-write-budget';
 
 /** Single OAuth scope supported and granted by this proxy. */
 export const MCP_SCOPE = 'mcp';
+
+/** Verified Google identity persisted in grant props alongside optional client attribution. */
+export interface AuthorizedProps extends GoogleIdentity {
+	/** DCR client name captured at authorization time, or null when absent or lookup failed. */
+	clientName?: string | null;
+}
 
 /** Maximum wait for Google's authorization-code token exchange. */
 const GOOGLE_TOKEN_TIMEOUT_MS = 10_000;
@@ -195,12 +201,22 @@ async function googleCallback(request: Request, env: Env): Promise<Response> {
 		log.warn('google_account_rejected');
 		return redirect(authorizationErrorRedirect(resumed.request, 'access_denied'), resumed.headers);
 	}
+	// Capture clientName once at login so /mcp can skip KV reads for newly authorized grants.
+	let clientName: string | null = null;
+	try {
+		const client = await env.OAUTH_PROVIDER.lookupClient(resumed.request.clientId);
+		clientName = typeof client?.clientName === 'string' ? client.clientName : null;
+	} catch {
+		log.warn('oauth_client_lookup_failed');
+		clientName = null;
+	}
+	const props: AuthorizedProps = { ...identity, clientName };
 	const completed = await env.OAUTH_PROVIDER.completeAuthorization({
 		request: resumed.request,
 		userId: identity.sub,
 		metadata: { name: identity.name },
 		scope: resumed.request.scope,
-		props: identity,
+		props,
 	});
 	return redirect(completed.redirectTo, resumed.headers);
 }

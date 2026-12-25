@@ -845,3 +845,211 @@ test('rejects dynamic registration when the daily pre-sign-in write budget is ex
 	assert.ok(Number(response.headers.get('Retry-After')) > 0);
 	assert.equal((await response.json()).error, 'temporarily_unavailable');
 });
+
+// Mirrors @cloudflare/workers-oauth-provider@1.2.3 prop wrapping so tests can simulate legacy grants lacking clientName.
+const OAUTH_WRAPPING_KEY_HMAC_KEY = new Uint8Array([
+	34, 126, 38, 134, 141, 241, 225, 109, 128, 112, 234, 23, 151, 91, 71, 166,
+	130, 24, 250, 135, 40, 174, 222, 133, 181, 29, 74, 217, 150, 202, 202, 67,
+]);
+
+/** Decrypt a stored token's props, optionally rewrite them, and return the original props. */
+async function rewriteTokenProps(oauthKv, accessToken, userId, grantId, transform) {
+	const [tokenKey] = (await oauthKv.list({ prefix: `token:${userId}:${grantId}:` })).keys;
+	assert.ok(tokenKey, 'Expected stored access token record');
+	const record = await oauthKv.get(tokenKey.name, { type: 'json' });
+	const hmacKey = await crypto.subtle.importKey('raw', OAUTH_WRAPPING_KEY_HMAC_KEY, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+	const rawWrapping = await crypto.subtle.sign('HMAC', hmacKey, new TextEncoder().encode(accessToken));
+	const wrappingKey = await crypto.subtle.importKey('raw', rawWrapping, { name: 'AES-KW' }, false, ['unwrapKey']);
+	const propsKey = await crypto.subtle.unwrapKey(
+		'raw',
+		Buffer.from(record.wrappedEncryptionKey, 'base64'),
+		wrappingKey,
+		{ name: 'AES-KW' },
+		{ name: 'AES-GCM' },
+		true,
+		['encrypt', 'decrypt'],
+	);
+	const iv = new Uint8Array(12);
+	const decrypted = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt(
+		{ name: 'AES-GCM', iv },
+		propsKey,
+		Buffer.from(record.grant.encryptedProps, 'base64'),
+	)));
+	if (transform) {
+		const updated = transform({ ...decrypted });
+		const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, propsKey, new TextEncoder().encode(JSON.stringify(updated)));
+		await oauthKv.put(tokenKey.name, JSON.stringify({
+			...record,
+			grant: { ...record.grant, encryptedProps: Buffer.from(encrypted).toString('base64') },
+		}));
+	}
+	return decrypted;
+}
+
+test('forwards per-client attribution for new grants and cached fallback lookups for legacy grants', async t => {
+	const { privateKey, publicKey } = await generateKeyPair('RS256');
+	const jwk = { ...await exportJWK(publicKey), kid: 'test-key', alg: 'RS256' };
+	let googleNonce;
+	const seenHeaders = [];
+	const logs = [];
+
+	const runtime = createRuntime({
+		rateLimit: { limit: 100, period: 60 },
+		onStructuredLog: entry => logs.push(entry),
+		sidecarHandler: async request => {
+			seenHeaders.push(new Headers(request.headers));
+			return Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } });
+		},
+		outboundHandler: async request => {
+			const url = new URL(request.url);
+			if (url.href === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: [jwk] });
+			if (url.href === 'https://oauth2.googleapis.com/token') {
+				const idToken = await new SignJWT({ email: 'allowed@example.com', email_verified: true, nonce: googleNonce })
+					.setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer('https://accounts.google.com')
+					.setAudience(CLIENT_ID).setSubject('test-google-subject').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+				return Response.json({ id_token: idToken });
+			}
+			throw new Error(`Unexpected public HTTP request: ${url.href}`);
+		},
+	});
+	t.after(() => runtime.dispose());
+
+	const oauthKv = await runtime.getKVNamespace('OAUTH_KV');
+	const send = (path, init) => runtime.dispatchFetch(`${PUBLIC_URL}${path}`, { redirect: 'manual', ...init });
+
+	/** Register, authorize, and exchange a code for one synthetic client. */
+	async function issueToken(clientName) {
+		const metadata = {
+			...(clientName !== undefined ? { client_name: clientName } : {}),
+			redirect_uris: ['https://client.example.test/callback'],
+			token_endpoint_auth_method: 'none',
+			grant_types: ['authorization_code', 'refresh_token'],
+			response_types: ['code'],
+		};
+		const client = await (await send('/register', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(metadata),
+		})).json();
+		const verifier = 'c'.repeat(43);
+		const page = await send(`/authorize?${new URLSearchParams({
+			client_id: client.client_id,
+			redirect_uri: 'https://client.example.test/callback',
+			response_type: 'code',
+			state: 'attr-state',
+			scope: 'mcp',
+			resource: `${PUBLIC_URL}/mcp`,
+			code_challenge: await challenge(verifier),
+			code_challenge_method: 'S256',
+		})}`);
+		const handle = (await page.text()).match(/name="handle" value="([^"]+)"/)[1];
+		const approved = await send('/authorize', {
+			method: 'POST',
+			body: new URLSearchParams({ handle, decision: 'approve' }),
+			headers: { Cookie: cookie(page, '__Host-oauth-consent-') },
+		});
+		const googleUrl = new URL(approved.headers.get('Location'));
+		googleNonce = googleUrl.searchParams.get('nonce');
+		const signedIn = await send(`/oauth/google/callback?${new URLSearchParams({ code: 'attr-code', state: googleUrl.searchParams.get('state') })}`, {
+			headers: { Cookie: cookie(approved, '__Host-oauth-upstream-') },
+		});
+		const code = new URL(signedIn.headers.get('Location')).searchParams.get('code');
+		const credentials = await (await send('/token', {
+			method: 'POST',
+			body: new URLSearchParams({
+				grant_type: 'authorization_code',
+				client_id: client.client_id,
+				code,
+				code_verifier: verifier,
+				redirect_uri: 'https://client.example.test/callback',
+				resource: `${PUBLIC_URL}/mcp`,
+			}),
+		})).json();
+		const [userId, grantId] = credentials.refresh_token.split(':');
+		return { clientId: client.client_id, accessToken: credentials.access_token, userId, grantId };
+	}
+
+	/** Post one authenticated MCP call with optional extra headers. */
+	async function callMcp(accessToken, extraHeaders = {}) {
+		const response = await send('/mcp', {
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${accessToken}`,
+				'Content-Type': 'application/json',
+				...extraHeaders,
+			},
+			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+		});
+		assert.equal(response.status, 200);
+		return seenHeaders.at(-1);
+	}
+
+	// 1. New named non-ASCII client persists clientName in props and skips KV lookup on /mcp.
+	const nonAsciiName = 'Claude — 筆記 🤖™';
+	const named = await issueToken(nonAsciiName);
+	const namedProps = await rewriteTokenProps(oauthKv, named.accessToken, named.userId, named.grantId);
+	assert.equal(namedProps.clientName, nonAsciiName);
+	const storedNamed = await oauthKv.get(`client:${named.clientId}`, { type: 'json' });
+	await oauthKv.put(`client:${named.clientId}`, JSON.stringify({ ...storedNamed, clientName: 'Changed In KV' }));
+	const namedHeaders = await callMcp(named.accessToken, {
+		'User-Agent': '  Claude-User/1.0\u00e9  ',
+		'X-MCP-OAuth-Client-Id': 'spoofed-id',
+		'X-MCP-OAuth-Client-Name': 'spoofed-name',
+	});
+	assert.equal(namedHeaders.get('x-mcp-oauth-client-id'), named.clientId);
+	assert.equal(namedHeaders.get('x-mcp-oauth-client-name'), encodeURIComponent(nonAsciiName));
+	assert.equal(namedHeaders.get('user-agent'), 'Claude-User/1.0');
+
+	// 2. New nameless client persists explicit null in props and skips KV lookup on /mcp.
+	const nameless = await issueToken(undefined);
+	const namelessProps = await rewriteTokenProps(oauthKv, nameless.accessToken, nameless.userId, nameless.grantId);
+	assert.equal(Object.hasOwn(namelessProps, 'clientName'), true);
+	assert.equal(namelessProps.clientName, null);
+	const storedNameless = await oauthKv.get(`client:${nameless.clientId}`, { type: 'json' });
+	await oauthKv.put(`client:${nameless.clientId}`, JSON.stringify({ ...storedNameless, clientName: 'Added After Auth' }));
+	const namelessHeaders = await callMcp(nameless.accessToken, { 'X-MCP-OAuth-Client-Name': 'spoofed-name' });
+	assert.equal(namelessHeaders.get('x-mcp-oauth-client-id'), nameless.clientId);
+	assert.equal(namelessHeaders.has('x-mcp-oauth-client-name'), false);
+
+	// 3. Legacy grant without clientName falls back to lookupClient and caches positive hits.
+	const legacyNamed = await issueToken('Legacy Client');
+	await rewriteTokenProps(oauthKv, legacyNamed.accessToken, legacyNamed.userId, legacyNamed.grantId, props => {
+		delete props.clientName;
+		return props;
+	});
+	const legacyNamedFirst = await callMcp(legacyNamed.accessToken);
+	assert.equal(legacyNamedFirst.get('x-mcp-oauth-client-name'), encodeURIComponent('Legacy Client'));
+	const storedLegacyNamed = await oauthKv.get(`client:${legacyNamed.clientId}`, { type: 'json' });
+	await oauthKv.put(`client:${legacyNamed.clientId}`, JSON.stringify({ ...storedLegacyNamed, clientName: 'Mutated After Cache' }));
+	const legacyNamedSecond = await callMcp(legacyNamed.accessToken);
+	assert.equal(legacyNamedSecond.get('x-mcp-oauth-client-name'), encodeURIComponent('Legacy Client'));
+
+	// 4. Legacy nameless grant caches null negative hits via Map.has().
+	const legacyNameless = await issueToken(undefined);
+	await rewriteTokenProps(oauthKv, legacyNameless.accessToken, legacyNameless.userId, legacyNameless.grantId, props => {
+		delete props.clientName;
+		return props;
+	});
+	const legacyNamelessFirst = await callMcp(legacyNameless.accessToken);
+	assert.equal(legacyNamelessFirst.has('x-mcp-oauth-client-name'), false);
+	const storedLegacyNameless = await oauthKv.get(`client:${legacyNameless.clientId}`, { type: 'json' });
+	await oauthKv.put(`client:${legacyNameless.clientId}`, JSON.stringify({ ...storedLegacyNameless, clientName: 'Added After Negative Cache' }));
+	const legacyNamelessSecond = await callMcp(legacyNameless.accessToken);
+	assert.equal(legacyNamelessSecond.has('x-mcp-oauth-client-name'), false);
+
+	// 5. Legacy grant lookup failure never returns 503 and is not cached.
+	const legacyError = await issueToken('Recovered Client');
+	await rewriteTokenProps(oauthKv, legacyError.accessToken, legacyError.userId, legacyError.grantId, props => {
+		delete props.clientName;
+		return props;
+	});
+	const validLegacyClientRaw = await oauthKv.get(`client:${legacyError.clientId}`);
+	await oauthKv.put(`client:${legacyError.clientId}`, '{invalid-json');
+	const legacyErrorFirst = await callMcp(legacyError.accessToken);
+	assert.equal(legacyErrorFirst.get('x-mcp-oauth-client-id'), legacyError.clientId);
+	assert.equal(legacyErrorFirst.has('x-mcp-oauth-client-name'), false);
+	assert.ok(await waitForEvent(logs, event => event.event === 'oauth_client_lookup_failed'));
+	await oauthKv.put(`client:${legacyError.clientId}`, validLegacyClientRaw);
+	const legacyErrorSecond = await callMcp(legacyError.accessToken);
+	assert.equal(legacyErrorSecond.get('x-mcp-oauth-client-name'), encodeURIComponent('Recovered Client'));
+});

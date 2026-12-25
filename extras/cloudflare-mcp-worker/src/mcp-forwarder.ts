@@ -4,7 +4,7 @@ import { log } from './logger';
 /** Absolute request URL; the VPC Service fixes the actual localhost host and port. */
 const MCP_ENDPOINT = 'http://localhost:41191/mcp';
 
-/** MCP headers the sidecar needs to validate and process a stateless request. */
+/** MCP and client-agent headers the sidecar needs to validate, process, and attribute a stateless request. */
 const REQUEST_HEADERS = [
 	'accept',
 	'content-encoding',
@@ -13,7 +13,48 @@ const REQUEST_HEADERS = [
 	'mcp-name',
 	'mcp-protocol-version',
 	'origin',
+	'user-agent',
 ] as const;
+
+/** Maximum length for forwarded printable-ASCII attribution headers (`user-agent`, `x-mcp-oauth-client-id`). */
+const MAX_ASCII_HEADER_LENGTH = 256;
+
+/** Maximum Unicode code points retained in `x-mcp-oauth-client-name` before percent-encoding. */
+const MAX_CLIENT_NAME_CODE_POINTS = 128;
+
+/** Trusted OAuth client attribution forwarded authoritatively to the sidecar. */
+export interface McpClientAttribution {
+	/** OAuth client identifier from `ctx.auth.clientId`. */
+	clientId?: string;
+	/** DCR client name captured at authorization time or resolved for a legacy grant. */
+	clientName?: string | null;
+}
+
+/** Strip non-printable ASCII, trim whitespace, and cap length; return null when empty. */
+function sanitizeAsciiHeader(value: string | null | undefined, maxLength = MAX_ASCII_HEADER_LENGTH): string | null {
+	if (typeof value !== 'string') return null;
+	const cleaned = value.replace(/[^\x20-\x7e]/g, '').trim().slice(0, maxLength);
+	return cleaned.length > 0 ? cleaned : null;
+}
+
+/**
+ * Strip ASCII control characters, trim, cap at 128 Unicode code points, and UTF-8 percent-encode
+ * so non-Latin1 RFC 7591 client names never throw TypeError in `Headers.set()`.
+ */
+function encodeClientNameHeader(value: string | null | undefined): string | null {
+	if (typeof value !== 'string') return null;
+	const cleaned = value.replace(/[\x00-\x1f\x7f]/g, '').trim();
+	if (cleaned.length === 0) return null;
+	// Drop lone UTF-16 surrogates so encodeURIComponent never throws URIError on malformed client names.
+	const wellFormed = Array.from(cleaned)
+		.filter(char => {
+			const cp = char.codePointAt(0)!;
+			return cp < 0xd800 || cp > 0xdfff;
+		})
+		.slice(0, MAX_CLIENT_NAME_CODE_POINTS)
+		.join('');
+	return wellFormed.length > 0 ? encodeURIComponent(wellFormed) : null;
+}
 
 /** Sidecar response headers that describe its body or stateless MCP transport behavior. */
 const RESPONSE_HEADERS = [
@@ -125,7 +166,11 @@ function forwardedResponse(upstream: Response): Response {
 }
 
 /** Forward authenticated MCP POSTs to this account's private Joplin sidecar. */
-export async function mcpForwarder(request: Request, env: Pick<Env, 'JOPLIN_MCP' | 'JOPLIN_MCP_BEARER_TOKEN'>): Promise<Response> {
+export async function mcpForwarder(
+	request: Request,
+	env: Pick<Env, 'JOPLIN_MCP' | 'JOPLIN_MCP_BEARER_TOKEN'>,
+	attribution?: McpClientAttribution,
+): Promise<Response> {
 	const incomingUrl = new URL(request.url);
 	if (incomingUrl.pathname !== '/mcp') return errorResponse(404, 'not_found');
 	if (request.method !== 'POST') return errorResponse(405, 'method_not_allowed', { Allow: 'POST' });
@@ -133,8 +178,18 @@ export async function mcpForwarder(request: Request, env: Pick<Env, 'JOPLIN_MCP'
 	const headers = new Headers();
 	for (const name of REQUEST_HEADERS) {
 		const value = request.headers.get(name);
-		if (value !== null) headers.set(name, value);
+		if (value === null) continue;
+		if (name === 'user-agent') {
+			const sanitized = sanitizeAsciiHeader(value);
+			if (sanitized !== null) headers.set(name, sanitized);
+		} else {
+			headers.set(name, value);
+		}
 	}
+	const clientId = sanitizeAsciiHeader(attribution?.clientId);
+	if (clientId !== null) headers.set('x-mcp-oauth-client-id', clientId);
+	const clientName = encodeClientNameHeader(attribution?.clientName);
+	if (clientName !== null) headers.set('x-mcp-oauth-client-name', clientName);
 	// OAuth credentials belong to the client-facing worker; the sidecar has its own token.
 	headers.set('Authorization', `Bearer ${env.JOPLIN_MCP_BEARER_TOKEN}`);
 

@@ -281,3 +281,74 @@ test('returns the sidecar write outcome without cancelling or retrying it', asyn
 	assert.equal(response.status, 201);
 	assert.equal(await response.text(), '{"result":{"written":true}}');
 });
+
+test('forwards sanitized authoritative client attribution and strips spoofed x-mcp-oauth headers', async () => {
+	const seenHeaders: Headers[] = [];
+	sidecarFetch = async (_input, init) => {
+		seenHeaders.push(new Headers(init?.headers));
+		return new Response('{"jsonrpc":"2.0","id":1,"result":{}}', { status: 200 });
+	};
+
+	const unicodeName = 'Claude — 筆記 🤖™';
+	await mcpForwarder(
+		makeRequest('/mcp', {
+			headers: {
+				'Content-Type': 'application/json',
+				'User-Agent': '  Claude-User/1.0\u00e9  ',
+				'X-MCP-OAuth-Client-Id': 'spoofed-client-id',
+				'X-MCP-OAuth-Client-Name': 'spoofed-client-name',
+			},
+		}),
+		makeEnv(),
+		{
+			clientId: '  client-123\u007f\u00e9  ',
+			clientName: `\u0000 ${unicodeName}\u001f\u007f `,
+		},
+	);
+	assert.equal(seenHeaders[0]?.get('x-mcp-oauth-client-id'), 'client-123');
+	assert.equal(seenHeaders[0]?.get('x-mcp-oauth-client-name'), encodeURIComponent(unicodeName));
+	assert.equal(seenHeaders[0]?.get('user-agent'), 'Claude-User/1.0');
+
+	// Omitted attribution (2-arg caller) still drops spoofed headers and non-ASCII-only user-agent.
+	await mcpForwarder(
+		makeRequest('/mcp', {
+			headers: {
+				'Content-Type': 'application/json',
+				'User-Agent': '\u00e9\t',
+				'X-MCP-OAuth-Client-Id': 'spoofed-client-id',
+				'X-MCP-OAuth-Client-Name': 'spoofed-client-name',
+			},
+		}),
+		makeEnv(),
+	);
+	assert.equal(seenHeaders[1]?.has('x-mcp-oauth-client-id'), false);
+	assert.equal(seenHeaders[1]?.has('x-mcp-oauth-client-name'), false);
+	assert.equal(seenHeaders[1]?.has('user-agent'), false);
+
+	// Caps ASCII headers at 256 chars and clientName at 128 Unicode code points without splitting surrogate pairs.
+	const longAgent = `Agent/${'a'.repeat(300)}`;
+	const longClientId = `cid_${'b'.repeat(300)}`;
+	const longUnicodeName = `${'a'.repeat(127)}🤖筆記`;
+	await mcpForwarder(
+		makeRequest('/mcp', {
+			headers: {
+				'Content-Type': 'application/json',
+				'User-Agent': longAgent,
+			},
+		}),
+		makeEnv(),
+		{ clientId: longClientId, clientName: longUnicodeName },
+	);
+	assert.equal(seenHeaders[2]?.get('user-agent'), longAgent.slice(0, 256));
+	assert.equal(seenHeaders[2]?.get('x-mcp-oauth-client-id'), longClientId.slice(0, 256));
+	assert.equal(seenHeaders[2]?.get('x-mcp-oauth-client-name'), encodeURIComponent(`${'a'.repeat(127)}🤖`));
+
+	// Empty/control-only attribution values omit their respective headers.
+	await mcpForwarder(
+		makeRequest('/mcp', { headers: { 'Content-Type': 'application/json' } }),
+		makeEnv(),
+		{ clientId: ' \u007f\u00e9 ', clientName: '\u0000\u001f   \u007f' },
+	);
+	assert.equal(seenHeaders[3]?.has('x-mcp-oauth-client-id'), false);
+	assert.equal(seenHeaders[3]?.has('x-mcp-oauth-client-name'), false);
+});
