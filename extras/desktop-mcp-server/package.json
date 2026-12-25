@@ -1,0 +1,17 @@
+{
+	"name": "joplin-desktop-mcp",
+	"version": "0.1.0",
+	"type": "module",
+	"engines": {
+		"node": ">=22.12"
+	},
+	"bin": {
+		"joplin-desktop-mcp": "./src/cli.mjs"
+	},
+	"scripts": {
+		"test": "node --test tests/*.test.mjs"
+	},
+	"dependencies": {
+		"markdown-it": "^14.1.0"
+	}
+}
