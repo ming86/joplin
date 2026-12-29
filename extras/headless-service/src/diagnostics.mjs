@@ -49,6 +49,11 @@ export function logMcpStartupSettings({ allowWrites, allowAttachmentWrites }) {
 	console.error(JSON.stringify({ event: 'mcp_startup_settings', allowWrites, allowAttachmentWrites }));
 }
 
+/** Write the fixed stderr event emitted when startup reclaims a prior-boot semantic lease. */
+export function logSemanticStaleLockRecovered() {
+	console.error(JSON.stringify({ event: 'semantic_stale_lock_recovered' }));
+}
+
 /** Walks native causes and aggregate connection errors without reading arbitrary fields. */
 function errorChain(error) {
 	const chain = [];

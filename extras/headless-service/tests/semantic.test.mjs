@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { createEmbeddingTransport } from '../src/semantic/http.mjs';
 import { bindEmbeddingProvider, noteFingerprint, createAccountRegistry } from '../index.mjs';
 import { chunkNote, chunkSettings, fuseRanks, isIndexable } from '../src/semantic/chunks.mjs';
-import { openSemanticStore } from '../src/semantic/store.mjs';
+import { openSemanticStore, acquireSemanticLease } from '../src/semantic/store.mjs';
 import { createSemanticEngine } from '../src/semantic/engine.mjs';
 import { openMcpRuntime } from '../src/semantic/runtime.mjs';
 import { server, readJson, note, noteId, folderId, space, account } from './fixtures.mjs';
@@ -420,6 +420,54 @@ test('native cancellation leaves pending work resumable and a source cursor rese
 	await f.store.enqueue([],'999');f.setTransport(async texts=>vectorResponse(texts));await f.engine.runOnce();
 	assert.equal(f.engine.status().state,'ready');assert.equal((await f.store.info()).event_cursor,'1');
 });
+test('acquireSemanticLease reclaims only mismatched bootId leases and fails closed otherwise', t => {
+	const currentBootId = '11111111-1111-1111-1111-111111111111';
+	const priorBootId = '22222222-2222-2222-2222-222222222222';
+	const writeLease = (dir, content) => {
+		const lease = path.join(dir, 'index.db.lock');
+		fs.mkdirSync(lease, { mode: 0o700 });
+		if (content !== undefined) fs.writeFileSync(path.join(lease, 'owner.json'), content, { mode: 0o600 });
+		return lease;
+	};
+
+	// Same bootId must fail closed and leave the active lock directory intact.
+	const sameDir = temporary(t);
+	const sameOwner = JSON.stringify({ pid: 2, bootId: currentBootId });
+	const sameLease = writeLease(sameDir, sameOwner);
+	assert.throws(() => acquireSemanticLease(sameLease, { bootId: currentBootId }), error => error instanceof ServiceError && error.code === 'semantic_store_in_use');
+	assert.equal(fs.readFileSync(path.join(sameLease, 'owner.json'), 'utf8'), sameOwner);
+
+	// Missing, malformed, and legacy owner metadata must all fail closed without removing the lock.
+	for (const content of [undefined, '{bad json', JSON.stringify({ pid: 2 })]) {
+		const dir = temporary(t);
+		const lease = writeLease(dir, content);
+		assert.throws(() => acquireSemanticLease(lease, { bootId: currentBootId }), error => error instanceof ServiceError && error.code === 'semantic_store_in_use');
+		assert.equal(fs.existsSync(lease), true);
+		if (content !== undefined) assert.equal(fs.readFileSync(path.join(lease, 'owner.json'), 'utf8'), content);
+	}
+
+	// Null currentBootId disables cross-boot recovery even when owner.json carries a prior bootId.
+	const nullDir = temporary(t);
+	const nullOwner = JSON.stringify({ pid: 2, bootId: priorBootId });
+	const nullLease = writeLease(nullDir, nullOwner);
+	assert.throws(() => acquireSemanticLease(nullLease, { bootId: null }), error => error instanceof ServiceError && error.code === 'semantic_store_in_use');
+	assert.equal(fs.readFileSync(path.join(nullLease, 'owner.json'), 'utf8'), nullOwner);
+
+	// Mismatched prior bootId is reclaimed, emits the recovery event, writes the new owner, and releases cleanly.
+	const recoverDir = temporary(t);
+	const recoverLease = writeLease(recoverDir, JSON.stringify({ pid: 2, bootId: priorBootId }));
+	const stderrLines = [];
+	const logged = t.mock.method(console, 'error', line => stderrLines.push(String(line)));
+	const handle = acquireSemanticLease(recoverLease, { bootId: currentBootId });
+	logged.mock.restore();
+	assert.deepEqual(stderrLines, [JSON.stringify({ event: 'semantic_stale_lock_recovered' })]);
+	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(recoverLease, 'owner.json'), 'utf8')), { pid: process.pid, bootId: currentBootId });
+	assert.equal(fs.readdirSync(recoverDir).some(entry => entry.includes('.stale.')), false);
+	handle.release();
+	handle.release();
+	assert.equal(fs.existsSync(recoverLease), false);
+});
+
 test('semantic backends cannot cross account binding even when a trusted factory returns the wrong instance',async()=>{
 	const r=createAccountRegistry([account()],{makeSemanticBackend:()=>({accountId:'bob',status:()=>({state:'ready'})})});
 	await assert.rejects(r.forPrincipal('alice','alice').status(),/semantic_account_mismatch/);

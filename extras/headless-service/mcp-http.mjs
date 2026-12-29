@@ -12,13 +12,19 @@ async function main() {
 	let usageLog;
 	let server;
 	let closeServerPromise;
-	let stopStarted = false;
+	let stopRequested = false;
+	let stopClosedServer = false;
 	let resolveStopped;
 	const stopped = new Promise(resolve => { resolveStopped = resolve; });
 	const closeServer = () => closeServerPromise ??= server.close();
 	const stop = () => {
-		if (stopStarted) return;
-		stopStarted = true;
+		if (stopRequested) return;
+		stopRequested = true;
+		if (!server) {
+			resolveStopped();
+			return;
+		}
+		stopClosedServer = true;
 		void closeServer().then(resolveStopped, () => {
 			console.error('MCP HTTP shutdown failed');
 			process.exitCode = 1;
@@ -26,33 +32,39 @@ async function main() {
 		});
 	};
 
+	process.on('SIGTERM', stop);
+	process.on('SIGINT', stop);
 	try {
-		if (process.argv.length !== 3 || !path.isAbsolute(process.argv[2])) {
-			throw new ServiceError('usage_node_mcp_http_mjs_absolute_config_path');
+		try {
+			if (process.argv.length !== 3 || !path.isAbsolute(process.argv[2])) {
+				throw new ServiceError('usage_node_mcp_http_mjs_absolute_config_path');
+			}
+			const usageLogConfig = parseUsageLogConfig(process.env);
+			runtime = await openMcpRuntime(process.argv[2], { transport: 'http' });
+			if (stopRequested) return;
+			usageLog = await openUsageLog(usageLogConfig);
+			if (stopRequested) return;
+			server = await startMcpHttpServer({ service: runtime.service, allowWrites: runtime.allowWrites, allowAttachmentWrites: runtime.allowAttachmentWrites, semanticEnabled: runtime.semanticEnabled, ...runtime.httpConfig, usageLog });
+			if (stopRequested) return;
+			await stopped;
+		} catch (error) {
+			// Never print a backend URL, token, note, input JSON or native stack trace.
+			console.error(`MCP startup failed: ${error instanceof ServiceError ? error.code : 'configuration_or_transport_error'}`);
+			process.exitCode = 1;
+		} finally {
+			try {
+				if (server) await closeServer();
+			} catch {
+				// A signal-driven close reports its failure once in stop().
+				if (!stopClosedServer) { console.error('MCP HTTP shutdown failed'); process.exitCode = 1; }
+			}
+			try { await usageLog?.close(); } catch { console.error('MCP usage log shutdown failed'); process.exitCode = 1; }
+			try { await runtime?.close(); } catch { console.error('MCP semantic shutdown failed'); process.exitCode = 1; }
 		}
-		const usageLogConfig = parseUsageLogConfig(process.env);
-		runtime = await openMcpRuntime(process.argv[2], { transport: 'http' });
-		usageLog = await openUsageLog(usageLogConfig);
-		server = await startMcpHttpServer({ service: runtime.service, allowWrites: runtime.allowWrites, allowAttachmentWrites: runtime.allowAttachmentWrites, semanticEnabled: runtime.semanticEnabled, ...runtime.httpConfig, usageLog });
-		process.once('SIGTERM', stop);
-		process.once('SIGINT', stop);
-		await stopped;
-	} catch (error) {
-		// Never print a backend URL, token, note, input JSON or native stack trace.
-		console.error(`MCP startup failed: ${error instanceof ServiceError ? error.code : 'configuration_or_transport_error'}`);
-		process.exitCode = 1;
 	} finally {
+		// Retain signal handlers until server, usage log, and lease cleanup finish.
 		process.removeListener('SIGTERM', stop);
 		process.removeListener('SIGINT', stop);
-		try {
-			if (server && !closeServerPromise) await server.close();
-			else if (closeServerPromise) await closeServerPromise;
-		} catch {
-			// A signal-driven close reports its failure once in stop().
-			if (!stopStarted) { console.error('MCP HTTP shutdown failed'); process.exitCode = 1; }
-		}
-		try { await usageLog?.close(); } catch { console.error('MCP usage log shutdown failed'); process.exitCode = 1; }
-		try { await runtime?.close(); } catch { console.error('MCP semantic shutdown failed'); process.exitCode = 1; }
 	}
 }
 

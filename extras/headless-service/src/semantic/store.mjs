@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { requireValue, ServiceError, identifier } from '../errors.mjs';
+import { logSemanticStaleLockRecovered } from '../diagnostics.mjs';
 import { embeddingSpace, embeddingFingerprint } from '../embeddings.mjs';
 import { chunkFingerprint } from './chunks.mjs';
 
@@ -10,6 +12,103 @@ const require = createRequire(import.meta.url);
 const appId = 1246971185;
 /** Maximum rows loaded by one exact vector-ranking query. */
 const rankBatchSize = 200;
+/** Accepted lowercase hexadecimal/hyphen format for Linux kernel boot IDs. */
+const bootIdPattern = /^[0-9a-f-]{8,64}$/;
+
+/** Normalize and validate a candidate boot ID, returning null when invalid. */
+function normalizeBootId(value) {
+	if (typeof value !== 'string') return null;
+	const normalized = value.trim().toLowerCase();
+	return bootIdPattern.test(normalized) ? normalized : null;
+}
+
+/** Read the Linux kernel boot ID, returning null on other platforms or read/format errors. */
+function readKernelBootId() {
+	if (process.platform !== 'linux') return null;
+	try {
+		return normalizeBootId(fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8'));
+	} catch {
+		return null;
+	}
+}
+
+/** Read and validate the persisted owner boot ID, failing closed on missing or invalid metadata. */
+function readOwnerBootId(lease) {
+	try {
+		const parsed = JSON.parse(fs.readFileSync(path.join(lease, 'owner.json'), 'utf8'));
+		if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+		return typeof parsed.bootId === 'string' && bootIdPattern.test(parsed.bootId) ? parsed.bootId : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Atomically write owner metadata into the lease directory via a 0600 temporary file. */
+function writeOwnerFile(leaseDir, bootId) {
+	const ownerPath = path.join(leaseDir, 'owner.json');
+	const tempPath = path.join(leaseDir, `.owner.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+	const payload = JSON.stringify({ pid: process.pid, ...(bootId ? { bootId } : {}) });
+	try {
+		fs.writeFileSync(tempPath, payload, { mode: 0o600, flag: 'wx' });
+		fs.renameSync(tempPath, ownerPath);
+	} catch (error) {
+		fs.rmSync(tempPath, { force: true });
+		throw error;
+	}
+}
+
+/**
+ * Acquire the single-owner lease directory for a semantic database.
+ * On Linux (or when an explicit bootId is supplied), reclaims a lock only when owner.json
+ * carries a valid bootId strictly different from the current boot ID.
+ * @param {string} lease Absolute path to the `.lock` lease directory.
+ * @param {{bootId?: string | null}} [options] Optional explicit boot ID override for testing.
+ * @returns {{release: () => void}} Idempotent lease handle.
+ */
+export function acquireSemanticLease(lease, { bootId } = {}) {
+	const currentBootId = bootId !== undefined ? normalizeBootId(bootId) : readKernelBootId();
+	let recovered = false;
+	try {
+		fs.mkdirSync(lease, { mode: 0o700 });
+	} catch (error) {
+		if (error?.code !== 'EEXIST') throw error;
+		const ownerBootId = currentBootId ? readOwnerBootId(lease) : null;
+		if (!ownerBootId || ownerBootId === currentBootId) {
+			throw new ServiceError('semantic_store_in_use', false, undefined, { cause: error });
+		}
+		// Move the stale lease aside atomically so cleanup cannot remove a concurrent owner's directory.
+		const staleLease = `${lease}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+		try {
+			fs.renameSync(lease, staleLease);
+		} catch (renameError) {
+			throw new ServiceError('semantic_store_in_use', false, undefined, { cause: renameError });
+		}
+		fs.rmSync(staleLease, { recursive: true, force: true });
+		try {
+			fs.mkdirSync(lease, { mode: 0o700 });
+		} catch (retryError) {
+			if (retryError?.code === 'EEXIST') {
+				throw new ServiceError('semantic_store_in_use', false, undefined, { cause: retryError });
+			}
+			throw retryError;
+		}
+		recovered = true;
+	}
+	try {
+		writeOwnerFile(lease, currentBootId);
+	} catch (error) {
+		fs.rmSync(lease, { recursive: true, force: true });
+		throw error;
+	}
+	if (recovered) logSemanticStaleLockRecovered();
+	let ownsLease = true;
+	const release = () => {
+		if (!ownsLease) return;
+		ownsLease = false;
+		fs.rmSync(lease, { recursive: true, force: true });
+	};
+	return { release };
+}
 
 /** Stop a ranking scan with the same public cancellation code used by the service.
  * @param {AbortSignal | undefined} signal Caller cancellation signal.
@@ -31,7 +130,7 @@ function compareRankedCandidates(a, b, byChunk) {
 // One owner per semantic DB. This is deliberately independent of Joplin's DB
 // and imports no Joplin internals. All connection work is queued so await points
 // cannot accidentally interleave another transaction on the same connection.
-export async function openSemanticStore({ filename, accountId, key, sqliteModule, space: input, model, chunks, rebuild = false }) {
+export async function openSemanticStore({ filename, accountId, key, sqliteModule, space: input, model, chunks, rebuild = false, bootId }) {
 	requireValue(path.isAbsolute(filename) && path.isAbsolute(sqliteModule ?? ''), 'absolute_path_required');
 	requireValue(typeof accountId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(accountId));
 	requireValue(typeof key === 'string' && /^[a-fA-F0-9]{64}$/.test(key), 'invalid_semantic_key');
@@ -40,8 +139,8 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 	fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
 	filename = path.join(fs.realpathSync(path.dirname(filename)), path.basename(filename));
 	if (fs.existsSync(filename)) requireValue(fs.lstatSync(filename).isFile() && !fs.lstatSync(filename).isSymbolicLink(), 'invalid_semantic_store');
-	const lease = `${filename}.lock`; let ownsLease = false; let db;
-	const release = () => { if (ownsLease) { fs.rmSync(lease, { recursive: true, force: true }); ownsLease = false; } };
+	const lease = `${filename}.lock`; let leaseHandle; let db;
+	const release = () => leaseHandle?.release();
 	const exec = sql => new Promise((resolve, reject) => db.exec(sql, error => error ? reject(error) : resolve()));
 	const all = (sql, args = []) => new Promise((resolve, reject) => db.all(sql, args, (error, rows) => error ? reject(error) : resolve(rows)));
 	const run = (sql, args = []) => new Promise((resolve, reject) => db.run(sql, args, function(error) { error ? reject(error) : resolve(this.changes); }));
@@ -54,11 +153,7 @@ export async function openSemanticStore({ filename, accountId, key, sqliteModule
 		tail = job.catch(() => {}); return job;
 	}
 	try {
-		try { fs.mkdirSync(lease, { mode: 0o700 }); ownsLease = true; } catch (error) {
-			if (error?.code === 'EEXIST') throw new ServiceError('semantic_store_in_use', false, undefined, { cause: error });
-			throw error;
-		}
-		fs.writeFileSync(path.join(lease, 'owner.json'), JSON.stringify({ pid: process.pid }), { mode: 0o600 });
+		leaseHandle = acquireSemanticLease(lease, { bootId });
 		if (!fs.existsSync(filename)) fs.closeSync(fs.openSync(filename, 'wx', 0o600));
 		fs.chmodSync(filename, 0o600);
 		const sqlite = require(sqliteModule);

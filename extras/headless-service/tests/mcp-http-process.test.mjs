@@ -239,3 +239,85 @@ test('HTTP MCP launcher serves authenticated stateless requests and stops cleanl
 		event: 'mcp_startup_settings', allowWrites: true, allowAttachmentWrites: false,
 	});
 });
+
+test('HTTP MCP launcher ignores repeated SIGTERM signals during in-flight shutdown', async t => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-http-sigterm-'));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const apiToken = 'synthetic-private-api-token';
+	const bearerToken = 'synthetic-http-bearer-token';
+	let markRequestStarted;
+	const requestStarted = new Promise(resolve => { markRequestStarted = resolve; });
+	let releaseResponse;
+	const responseReleased = new Promise(resolve => { releaseResponse = resolve; });
+	const api = http.createServer(async (req, res) => {
+		const target = new URL(req.url, 'http://127.0.0.1');
+		if (target.searchParams.get('token') !== apiToken) {
+			res.writeHead(401).end();
+			return;
+		}
+		if (req.method === 'GET' && target.pathname === '/notes') {
+			res.setHeader('Content-Type', 'application/json');
+			res.end(JSON.stringify({ items: [], has_more: false }));
+			return;
+		}
+		if (req.method === 'POST' && target.pathname === '/services/headless') {
+			for await (const _ of req) { /* Drain request body. */ }
+			markRequestStarted();
+			await responseReleased;
+			if (!res.destroyed) {
+				res.setHeader('Content-Type', 'application/json');
+				res.end(JSON.stringify({ ...note, revision_id: '0'.repeat(31) + '1' }));
+			}
+			return;
+		}
+		res.writeHead(404).end();
+	});
+	api.listen(0, '127.0.0.1');
+	await once(api, 'listening');
+	t.after(async () => { releaseResponse(); api.closeAllConnections(); await new Promise(resolve => api.close(resolve)); });
+
+	const apiTokenFile = path.join(dir, 'api-token');
+	const bearerTokenFile = path.join(dir, 'bearer-token');
+	const configFile = path.join(dir, 'mcp.json');
+	const port = await availablePort();
+	fs.writeFileSync(apiTokenFile, apiToken, { mode: 0o600 });
+	fs.writeFileSync(bearerTokenFile, bearerToken, { mode: 0o600 });
+	fs.writeFileSync(configFile, JSON.stringify({
+		accountId: 'http-sigterm-test',
+		baseUrl: `http://127.0.0.1:${api.address().port}`,
+		apiTokenFile,
+		bearerTokenFile,
+		listenHost: '127.0.0.1',
+		listenPort: port,
+	}));
+
+	const child = spawn(process.execPath, [executable, configFile], { stdio: ['ignore', 'ignore', 'pipe'] });
+	t.after(() => stop(child));
+	const baseUrl = `http://127.0.0.1:${port}`;
+	assert.deepEqual(await waitReady(baseUrl, child), { ready: true });
+
+	const inFlight = post(baseUrl, bearerToken, {
+		jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_note', arguments: { id: noteId } },
+	}, '2025-11-25').catch(() => null);
+	await requestStarted;
+
+	const exited = once(child, 'exit');
+	const exitTimer = setTimeout(() => child.kill('SIGKILL'), 5000);
+	let code; let signal;
+	try {
+		child.kill('SIGTERM');
+		await new Promise(resolve => setTimeout(resolve, 15));
+		assert.equal(child.exitCode, null, 'child should still be draining when the second SIGTERM arrives');
+		assert.equal(child.signalCode, null, 'child should not have exited from the first SIGTERM');
+		child.kill('SIGTERM');
+		await new Promise(resolve => setTimeout(resolve, 15));
+		releaseResponse();
+		[code, signal] = await exited;
+	} finally {
+		releaseResponse();
+		clearTimeout(exitTimer);
+		await inFlight;
+	}
+	assert.equal(signal, null);
+	assert.equal(code, 0);
+});
