@@ -94,15 +94,6 @@ export async function verifyGoogleIdToken(args: VerifyGoogleIdTokenArgs): Promis
 	return identityFromPayload(payload);
 }
 
-/**
- * Check the exact allowlisted email for an identity returned by
- * {@link verifyGoogleIdToken}. Blank allowlists fail closed.
- */
-export function isAllowedGoogleIdentity(identity: GoogleIdentity, allowedEmail: string): boolean {
-	const configured = allowedEmail.trim().toLowerCase();
-	return configured.length > 0 && identity.email.trim().toLowerCase() === configured;
-}
-
 /** Convert verified JWT claims to the small identity shape used by the auth flow. */
 function identityFromPayload(payload: JWTPayload): GoogleIdentity {
 	if (typeof payload.sub !== 'string' || payload.sub.trim().length === 0

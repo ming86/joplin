@@ -1,8 +1,4 @@
-import type { Env } from './env';
 import { log } from './logger';
-
-/** Absolute request URL; the VPC Service fixes the actual localhost host and port. */
-const MCP_ENDPOINT = 'http://localhost:41191/mcp';
 
 /** MCP and client-agent headers the sidecar needs to validate, process, and attribute a stateless request. */
 const REQUEST_HEADERS = [
@@ -21,6 +17,26 @@ const MAX_ASCII_HEADER_LENGTH = 256;
 
 /** Maximum Unicode code points retained in `x-mcp-oauth-client-name` before percent-encoding. */
 const MAX_CLIENT_NAME_CODE_POINTS = 128;
+
+/** Private sidecar destination and credential resolved for one authorized account. */
+export interface McpUpstreamTarget {
+	/** Non-secret configured account slug emitted on forwarding failure logs. */
+	accountId: string;
+	/** Cloudflare VPC Service fetcher reaching this account's sidecar. */
+	binding: Fetcher;
+	/** Sidecar URL matching its loopback host/port allowlist (e.g. `http://localhost:41191/mcp`). */
+	endpoint: string;
+	/** Bearer token expected by this account's sidecar. */
+	bearerToken: string;
+}
+
+/** Route match and upstream destination required to forward one MCP request. */
+export interface McpForwarderTarget {
+	/** Exact public pathname expected for this request (`/mcp` or `/mcp/<id>`). */
+	expectedPathname: string;
+	/** Resolved private sidecar target for the authorized account. */
+	upstream: McpUpstreamTarget;
+}
 
 /** Trusted OAuth client attribution forwarded authoritatively to the sidecar. */
 export interface McpClientAttribution {
@@ -122,10 +138,11 @@ function stackFrames(stack: unknown): string[] {
 	}).slice(0, 8);
 }
 
-/** Emit one structured diagnostic for a forwarding failure without including request data. */
+/** Emit one structured diagnostic for a forwarding failure without including request data or secrets. */
 function logForwardingFailure(input: {
 	operation: 'forward_mcp';
 	layer: 'vpc_service_binding' | 'upstream_http';
+	accountId: string;
 	startedAt: number;
 	status?: number;
 	error?: unknown;
@@ -134,6 +151,7 @@ function logForwardingFailure(input: {
 	log.error('mcp_forwarding_failure', {
 		operation: input.operation,
 		layer: input.layer,
+		account_id: input.accountId,
 		elapsed_ms: Date.now() - input.startedAt,
 		...(input.status === undefined ? {} : { status: input.status }),
 		...(errorDetails === undefined ? {} : { error: errorDetails }),
@@ -165,14 +183,14 @@ function forwardedResponse(upstream: Response): Response {
 	});
 }
 
-/** Forward authenticated MCP POSTs to this account's private Joplin sidecar. */
+/** Forward authenticated MCP POSTs to the authorized account's private Joplin sidecar. */
 export async function mcpForwarder(
 	request: Request,
-	env: Pick<Env, 'JOPLIN_MCP' | 'JOPLIN_MCP_BEARER_TOKEN'>,
+	target: McpForwarderTarget,
 	attribution?: McpClientAttribution,
 ): Promise<Response> {
 	const incomingUrl = new URL(request.url);
-	if (incomingUrl.pathname !== '/mcp') return errorResponse(404, 'not_found');
+	if (incomingUrl.pathname !== target.expectedPathname) return errorResponse(404, 'not_found');
 	if (request.method !== 'POST') return errorResponse(405, 'method_not_allowed', { Allow: 'POST' });
 
 	const headers = new Headers();
@@ -190,12 +208,12 @@ export async function mcpForwarder(
 	if (clientId !== null) headers.set('x-mcp-oauth-client-id', clientId);
 	const clientName = encodeClientNameHeader(attribution?.clientName);
 	if (clientName !== null) headers.set('x-mcp-oauth-client-name', clientName);
-	// OAuth credentials belong to the client-facing worker; the sidecar has its own token.
-	headers.set('Authorization', `Bearer ${env.JOPLIN_MCP_BEARER_TOKEN}`);
+	// OAuth credentials belong to the client-facing worker; each sidecar has its own bearer token.
+	headers.set('Authorization', `Bearer ${target.upstream.bearerToken}`);
 
 	const upstreamStartedAt = Date.now();
 	try {
-		const upstream = await env.JOPLIN_MCP.fetch(MCP_ENDPOINT, {
+		const upstream = await target.upstream.binding.fetch(target.upstream.endpoint, {
 			method: 'POST',
 			headers,
 			body: request.body,
@@ -206,6 +224,7 @@ export async function mcpForwarder(
 			logForwardingFailure({
 				operation: 'forward_mcp',
 				layer: 'upstream_http',
+				accountId: target.upstream.accountId,
 				startedAt: upstreamStartedAt,
 				status: upstream.status,
 			});
@@ -221,6 +240,7 @@ export async function mcpForwarder(
 		logForwardingFailure({
 			operation: 'forward_mcp',
 			layer: 'vpc_service_binding',
+			accountId: target.upstream.accountId,
 			startedAt: upstreamStartedAt,
 			error,
 		});

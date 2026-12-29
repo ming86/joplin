@@ -10,6 +10,8 @@ export interface LogFields {
 	reason?: string;
 	/** OAuth flow that exhausted the daily write budget. */
 	route?: 'register' | 'authorize' | 'upstream';
+	/** Non-secret configured account slug associated with a forwarding failure. */
+	account_id?: string;
 	/** Seconds remaining until the daily write budget resets. */
 	retryAfterSeconds?: number;
 	/** Fixed forwarding operation name. */

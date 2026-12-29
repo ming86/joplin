@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { exportJWK, generateKeyPair, generateSecret, SignJWT, UnsecuredJWT, type JWK, type JWTPayload } from 'jose';
-import { GoogleJwksError, isAllowedGoogleIdentity, verifyGoogleIdToken } from '../src/google-oidc.js';
+import { GoogleJwksError, verifyGoogleIdToken } from '../src/google-oidc.js';
 
 const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 const GOOGLE_CLIENT_ID = 'local-test-client.apps.googleusercontent.com';
@@ -14,7 +14,7 @@ after(() => {
 	globalThis.fetch = originalFetch;
 });
 
-test('verifies Google ID tokens and gates on the exact verified email', async t => {
+test('verifies Google ID tokens and extracts the verified identity', async t => {
 	const { privateKey, publicKey } = await generateKeyPair('RS256', { modulusLength: 2048 });
 	const jwk = await exportJWK(publicKey);
 	const jwks = {
@@ -76,21 +76,11 @@ test('verifies Google ID tokens and gates on the exact verified email', async t 
 			email: ALLOWED_EMAIL,
 			name: ALLOWED_EMAIL,
 		});
-		assert.equal(isAllowedGoogleIdentity(identity, ALLOWED_EMAIL), true);
-		assert.equal(isAllowedGoogleIdentity(identity, 'another@example.com'), false);
 	});
 
 	await t.test('accepts the alternate Google issuer form', async () => {
 		const identity = await verify(await createToken({ ...validClaims, iss: 'accounts.google.com' }));
 		assert.equal(identity.sub, 'stable-google-subject');
-	});
-
-	await t.test('matches the allowed Google email without case sensitivity and trims whitespace', async () => {
-		const identity = await verify(await createToken({ ...validClaims, email: '  ALLOWED@EXAMPLE.COM  ' }));
-		assert.equal(isAllowedGoogleIdentity(identity, `  ${ALLOWED_EMAIL}  `), true);
-		assert.equal(isAllowedGoogleIdentity(identity, ''), false);
-		assert.equal(isAllowedGoogleIdentity(identity, '   '), false);
-		assert.equal(isAllowedGoogleIdentity({ sub: 'sub', email: '   ', name: '' }, '   '), false);
 	});
 
 	await t.test('rejects an invalid signature without treating it as a JWKS outage', async () => {

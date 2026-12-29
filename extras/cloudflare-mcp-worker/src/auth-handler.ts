@@ -1,6 +1,7 @@
-import { AuthorizationError, authorizationErrorRedirect, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
-import type { Env } from './env';
-import { GoogleJwksError, isAllowedGoogleIdentity, verifyGoogleIdToken, type GoogleIdentity } from './google-oidc';
+import { AuthorizationError, authorizationErrorRedirect, type ConsentDescription, type OAuthHelpers } from '@cloudflare/workers-oauth-provider';
+import { resolveAuthorizedAccount, type AccountRegistry } from './accounts';
+import type { Bindings } from './env';
+import { GoogleJwksError, verifyGoogleIdToken, type GoogleIdentity } from './google-oidc';
 import { log } from './logger';
 import { reserveOAuthWrite } from './oauth-write-budget';
 
@@ -11,6 +12,16 @@ export const MCP_SCOPE = 'mcp';
 export interface AuthorizedProps extends GoogleIdentity {
 	/** DCR client name captured at authorization time, or null when absent or lookup failed. */
 	clientName?: string | null;
+}
+
+/** Per-request routing and OAuth helper dependencies passed explicitly from the router. */
+export interface AuthHandlerContext {
+	/** Validated account routing tables for `/mcp` and `/mcp/<id>`. */
+	accounts: AccountRegistry;
+	/** Canonical HTTPS origin configured for this Worker (`PUBLIC_URL`). */
+	publicUrl: string;
+	/** Authorization-server helpers bound to this request's environment. */
+	oauthHelpers: OAuthHelpers;
 }
 
 /** Maximum wait for Google's authorization-code token exchange. */
@@ -29,8 +40,8 @@ function escapeHtml(value: string): string {
 	return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 }
 
-/** Show the client and destination before allowing it to start Google sign-in. */
-function consentPage(details: ConsentDescription, handle: string): string {
+/** Show the client, destination, and optional account slug before starting Google sign-in. */
+function consentPage(details: ConsentDescription, handle: string, accountId?: string): string {
 	let isWebRedirect = false;
 	try {
 		const protocol = new URL(details.redirectUri).protocol;
@@ -43,8 +54,9 @@ function consentPage(details: ConsentDescription, handle: string): string {
 	const destinationNote = isWebRedirect
 		? (details.redirectIsLoopback ? ' (a local app on this device; any process on this device could receive the callback)' : '')
 		: ' (a custom app URI on this device; any app registered for this scheme could receive the callback)';
-	return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect to Joplin</title><body><main>
-<h1>Connect to Joplin</h1><p><strong>${escapeHtml(details.clientName)}</strong> is requesting access to your Joplin MCP tools.</p>
+	const heading = accountId ? `Connect to Joplin (${accountId})` : 'Connect to Joplin';
+	return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(heading)}</title><body><main>
+<h1>${escapeHtml(heading)}</h1><p><strong>${escapeHtml(details.clientName)}</strong> is requesting access to your Joplin MCP tools.</p>
 ${details.clientDomain ? `<p>Client domain: ${escapeHtml(details.clientDomain)}</p>` : ''}
 <p>Permissions: ${MCP_SCOPE}</p><p>Return destination: <strong>${escapeHtml(destination)}</strong>${destinationNote}</p>
 <p>Continue only if you started this connection and trust this client. You will sign in with Google next.</p>
@@ -68,7 +80,7 @@ function redirect(location: string, headers: Headers): Response {
 }
 
 /** Reserve one pre-sign-in KV write, preserving cleanup cookies when consent was consumed. */
-async function writeBudgetDenial(env: Env, route: 'authorize' | 'upstream', headers = new Headers()): Promise<Response | undefined> {
+async function writeBudgetDenial(env: Bindings, route: 'authorize' | 'upstream', headers = new Headers()): Promise<Response | undefined> {
 	const retryAfterSeconds = await reserveOAuthWrite(env.OAUTH_WRITE_BUDGET);
 	if (retryAfterSeconds === 0) return undefined;
 	log.warn('oauth_write_budget_exhausted', { route, retryAfterSeconds });
@@ -82,10 +94,10 @@ function base64url(bytes: Uint8Array): string {
 }
 
 /** Render consent for a library-validated authorization request. */
-async function authorize(request: Request, env: Env): Promise<Response> {
+async function authorize(request: Request, env: Bindings, context: AuthHandlerContext): Promise<Response> {
 	let authRequest;
 	try {
-		authRequest = await env.OAUTH_PROVIDER.parseAuthRequest(request);
+		authRequest = await context.oauthHelpers.parseAuthRequest(request);
 	} catch (error) {
 		if (error instanceof AuthorizationError && error.redirectTo) return redirect(error.redirectTo, new Headers());
 		throw error;
@@ -93,20 +105,21 @@ async function authorize(request: Request, env: Env): Promise<Response> {
 	if (authRequest.scope.some(scope => scope !== MCP_SCOPE)) {
 		return redirect(authorizationErrorRedirect(authRequest, 'invalid_scope', 'Only the mcp scope is supported.'), new Headers());
 	}
-	const details = await env.OAUTH_PROVIDER.describeConsent(authRequest);
+	const details = await context.oauthHelpers.describeConsent(authRequest);
 	const budgetDenial = await writeBudgetDenial(env, 'authorize');
 	if (budgetDenial) return budgetDenial;
-	const consent = await env.OAUTH_PROVIDER.beginConsent(authRequest);
+	const consent = await context.oauthHelpers.beginConsent(authRequest);
+	const accountId = authRequest.resource ? context.accounts.byResource.get(authRequest.resource)?.id : undefined;
 	consent.headers.set('Content-Type', 'text/html; charset=utf-8');
 	// Omit form-action: Chromium enforces it across 302 form redirects to Google and client redirect_uris.
 	consent.headers.set('Content-Security-Policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
 	consent.headers.set('Referrer-Policy', 'no-referrer');
 	consent.headers.set('X-Content-Type-Options', 'nosniff');
-	return new Response(consentPage(details, consent.handle), { headers: consent.headers });
+	return new Response(consentPage(details, consent.handle, accountId), { headers: consent.headers });
 }
 
 /** Consume the browser-bound consent before starting a Google authorization. */
-async function submitConsent(request: Request, env: Env): Promise<Response> {
+async function submitConsent(request: Request, env: Bindings, context: AuthHandlerContext): Promise<Response> {
 	const contentType = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
 	if (contentType !== 'application/x-www-form-urlencoded' && contentType !== 'multipart/form-data') {
 		return failure(415, 'Form submission required.');
@@ -120,23 +133,25 @@ async function submitConsent(request: Request, env: Env): Promise<Response> {
 	const handle = form.get('handle');
 	if (typeof handle !== 'string') return failure(400, 'Invalid consent request.');
 	if (form.get('decision') === 'deny') {
-		const denied = await env.OAUTH_PROVIDER.denyConsent(request, handle);
+		const denied = await context.oauthHelpers.denyConsent(request, handle);
 		return new Response(null, { status: 302, headers: denied.headers });
 	}
 	if (form.get('decision') !== 'approve') return failure(400, 'Invalid consent decision.');
-	const approved = await env.OAUTH_PROVIDER.approveConsent(request, handle, { scope: [MCP_SCOPE] });
+	const approved = await context.oauthHelpers.approveConsent(request, handle, { scope: [MCP_SCOPE] });
 	const budgetDenial = await writeBudgetDenial(env, 'upstream', approved.headers);
 	if (budgetDenial) return budgetDenial;
 	const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
 	const nonce = base64url(crypto.getRandomValues(new Uint8Array(32)));
 	const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-	const upstream = await env.OAUTH_PROVIDER.beginUpstream(approved.request, { data: { verifier, nonce }, headers: approved.headers });
+	const upstream = await context.oauthHelpers.beginUpstream(approved.request, { data: { verifier, nonce }, headers: approved.headers });
 	const google = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+	// Always force account selection and omit login_hint to avoid disclosing configured emails pre-auth.
 	google.search = new URLSearchParams({
 		client_id: env.GOOGLE_OAUTH_CLIENT_ID,
-		redirect_uri: `${env.PUBLIC_URL}/oauth/google/callback`,
+		redirect_uri: `${context.publicUrl}/oauth/google/callback`,
 		response_type: 'code',
 		scope: 'openid email profile',
+		prompt: 'select_account',
 		state: upstream.state,
 		nonce,
 		code_challenge: challenge,
@@ -146,8 +161,8 @@ async function submitConsent(request: Request, env: Env): Promise<Response> {
 }
 
 /** Verify Google's response before issuing any Joplin OAuth grant. */
-async function googleCallback(request: Request, env: Env): Promise<Response> {
-	const resumed = await env.OAUTH_PROVIDER.finishUpstream<GoogleTransaction>(request);
+async function googleCallback(request: Request, env: Bindings, context: AuthHandlerContext): Promise<Response> {
+	const resumed = await context.oauthHelpers.finishUpstream<GoogleTransaction>(request);
 	const url = new URL(request.url);
 	if (url.searchParams.has('error')) return redirect(authorizationErrorRedirect(resumed.request, 'access_denied'), resumed.headers);
 	const code = url.searchParams.get('code');
@@ -163,7 +178,7 @@ async function googleCallback(request: Request, env: Env): Promise<Response> {
 				code,
 				code_verifier: resumed.data.verifier,
 				grant_type: 'authorization_code',
-				redirect_uri: `${env.PUBLIC_URL}/oauth/google/callback`,
+				redirect_uri: `${context.publicUrl}/oauth/google/callback`,
 			}),
 			redirect: 'manual',
 			signal: AbortSignal.timeout(GOOGLE_TOKEN_TIMEOUT_MS),
@@ -197,21 +212,24 @@ async function googleCallback(request: Request, env: Env): Promise<Response> {
 		log.warn('google_identity_rejected');
 		return redirect(authorizationErrorRedirect(resumed.request, 'access_denied'), resumed.headers);
 	}
-	if (!isAllowedGoogleIdentity(identity, env.ALLOWED_GOOGLE_EMAIL)) {
+	const authorized = resumed.request.resource
+		? resolveAuthorizedAccount(context.accounts, resumed.request.resource, identity.email)
+		: null;
+	if (!authorized) {
 		log.warn('google_account_rejected');
 		return redirect(authorizationErrorRedirect(resumed.request, 'access_denied'), resumed.headers);
 	}
-	// Capture clientName once at login so /mcp can skip KV reads for newly authorized grants.
+	// Capture clientName once at login so /mcp routes can skip KV reads for newly authorized grants.
 	let clientName: string | null = null;
 	try {
-		const client = await env.OAUTH_PROVIDER.lookupClient(resumed.request.clientId);
+		const client = await context.oauthHelpers.lookupClient(resumed.request.clientId);
 		clientName = typeof client?.clientName === 'string' ? client.clientName : null;
 	} catch {
 		log.warn('oauth_client_lookup_failed');
 		clientName = null;
 	}
 	const props: AuthorizedProps = { ...identity, clientName };
-	const completed = await env.OAUTH_PROVIDER.completeAuthorization({
+	const completed = await context.oauthHelpers.completeAuthorization({
 		request: resumed.request,
 		userId: identity.sub,
 		metadata: { name: identity.name },
@@ -221,13 +239,13 @@ async function googleCallback(request: Request, env: Env): Promise<Response> {
 	return redirect(completed.redirectTo, resumed.headers);
 }
 
-/** Handle consent and Google callbacks; the provider handles registration and tokens. */
-export async function authHandler(request: Request, env: Env): Promise<Response> {
+/** Handle consent and Google callbacks; the authorization server handles registration and tokens. */
+export async function authHandler(request: Request, env: Bindings, context: AuthHandlerContext): Promise<Response> {
 	try {
 		const path = new URL(request.url).pathname;
-		if (path === '/authorize' && request.method === 'GET') return await authorize(request, env);
-		if (path === '/authorize' && request.method === 'POST') return await submitConsent(request, env);
-		if (path === '/oauth/google/callback' && request.method === 'GET') return await googleCallback(request, env);
+		if (path === '/authorize' && request.method === 'GET') return await authorize(request, env, context);
+		if (path === '/authorize' && request.method === 'POST') return await submitConsent(request, env, context);
+		if (path === '/oauth/google/callback' && request.method === 'GET') return await googleCallback(request, env, context);
 		return failure(404, 'Not found.');
 	} catch (error) {
 		if (error instanceof AuthorizationError) return failure(400, 'Invalid or expired authorization request. Start the connection again.');

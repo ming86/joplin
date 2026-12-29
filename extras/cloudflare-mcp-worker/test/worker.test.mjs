@@ -26,21 +26,29 @@ function cookie(response, prefix) {
 
 /** Create a Miniflare runtime hosting the built Worker bundle with synthetic bindings. */
 function createRuntime({
+	accounts = [{ id: 'personal', email: 'allowed@example.com', binding: 'JOPLIN_MCP', port: 41191 }],
+	bearerTokens = { personal: 'test-sidecar-secret' },
 	variables = {},
+	rawEnv = {},
 	rateLimit = { limit: 20, period: 60 },
 	sidecarHandler = async () => Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } }),
 	sidecarBinding,
+	sidecarBindings = {},
 	extraWorkers = [],
 	outboundHandler = async request => { throw new Error(`Unexpected public HTTP request: ${request.url}`); },
 	onStructuredLog,
 } = {}) {
-	const envVars = {
+	const textVars = {
 		PUBLIC_URL,
-		ALLOWED_GOOGLE_EMAIL: 'allowed@example.com',
 		GOOGLE_OAUTH_CLIENT_ID: CLIENT_ID,
 		GOOGLE_OAUTH_CLIENT_SECRET: 'test-google-secret',
-		JOPLIN_MCP_BEARER_TOKEN: 'test-sidecar-secret',
+		JOPLIN_MCP_BEARER_TOKENS: JSON.stringify(bearerTokens),
 		...variables,
+	};
+	// VPC Services require remote connectivity; only tests substitute local fetchers.
+	const fetchBindings = {
+		JOPLIN_MCP: sidecarBinding ?? { type: 'fetcher', handler: sidecarHandler },
+		...sidecarBindings,
 	};
 	return new Miniflare({
 		...(onStructuredLog ? { handleStructuredLogs: onStructuredLog } : {}),
@@ -52,9 +60,11 @@ function createRuntime({
 				manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents: WORKER_BUNDLE } } },
 				exports: { OAuthWriteBudget: { type: 'durable-object', storage: 'sqlite' } },
 				env: {
-					...Object.fromEntries(Object.entries(envVars).map(([key, value]) => [key, { type: 'text', value }])),
-					// VPC Services require remote connectivity; only this test substitutes a local fetcher.
-					JOPLIN_MCP: sidecarBinding ?? { type: 'fetcher', handler: sidecarHandler },
+					...Object.fromEntries(Object.entries(textVars).map(([key, value]) => [key, { type: 'text', value }])),
+					// Match Wrangler's native JSON var binding type in production.
+					MCP_ACCOUNTS: { type: 'json', value: accounts },
+					...fetchBindings,
+					...rawEnv,
 					OAUTH_KV: { type: 'kv', id: 'OAUTH_KV' },
 					OAUTH_WRITE_BUDGET: { type: 'durable-object', worker: 'joplin-mcp', exportName: 'OAuthWriteBudget' },
 					MCP_RATE_LIMITER: { type: 'rate-limit', namespace: '1001', simple: rateLimit },
@@ -145,6 +155,7 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 	const asMetadata = await (await send('/.well-known/oauth-authorization-server')).json();
 	assert.equal(asMetadata.issuer, PUBLIC_URL);
 	assert.deepEqual(asMetadata.scopes_supported, ['mcp']);
+	assert.deepEqual(asMetadata.protected_resources, [`${PUBLIC_URL}/mcp`, `${PUBLIC_URL}/mcp/personal`]);
 	const prMetadata = await (await send('/.well-known/oauth-protected-resource/mcp')).json();
 	assert.equal(prMetadata.resource, `${PUBLIC_URL}/mcp`);
 	assert.equal(prMetadata.resource_name, 'Joplin MCP');
@@ -307,6 +318,8 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 		const google = new URL(approved.headers.get('Location'));
 		assert.equal(google.origin, 'https://accounts.google.com');
 		assert.equal(google.searchParams.get('code_challenge_method'), 'S256');
+		assert.equal(google.searchParams.get('prompt'), 'select_account');
+		assert.equal(google.searchParams.has('login_hint'), false);
 		googleNonce = google.searchParams.get('nonce');
 		googleChallenge = google.searchParams.get('code_challenge');
 		return { state: google.searchParams.get('state'), cookie: cookie(approved, '__Host-oauth-upstream-') };
@@ -573,18 +586,40 @@ test('enforces registration guards, canonical origin isolation, rate limits, and
 	assert.equal(rateLimited.headers.get('Vary'), 'Origin');
 	assert.equal(rateLimited.headers.get('Access-Control-Expose-Headers'), 'Retry-After');
 
-	// Missing required secrets fail closed with 503.
-	const misconfigured = createRuntime({ variables: { JOPLIN_MCP_BEARER_TOKEN: '   ' } });
+	// Missing required secrets and invalid multi-account config fail closed with 503 and secret-free logs.
+	const configLogs = [];
+	const misconfigured = createRuntime({
+		onStructuredLog: entry => configLogs.push(entry),
+		variables: { JOPLIN_MCP_BEARER_TOKENS: '   ' },
+	});
 	t.after(() => misconfigured.dispose());
 	const unavailable = await misconfigured.dispatchFetch(`${PUBLIC_URL}/.well-known/oauth-authorization-server`);
 	assert.equal(unavailable.status, 503);
+	assert.equal(await unavailable.text(), 'Service unavailable.');
 	assert.equal(unavailable.headers.get('Cache-Control'), 'no-store');
 	assert.equal(unavailable.headers.get('X-Content-Type-Options'), 'nosniff');
+	assert.ok(await waitForEvent(configLogs, event => event.event === 'worker_config_invalid' && event.reason === 'missing_bearer_tokens'));
 
-	const whitespaceToken = createRuntime({ variables: { JOPLIN_MCP_BEARER_TOKEN: 'token with whitespace' } });
+	const whitespaceLogs = [];
+	const whitespaceToken = createRuntime({
+		onStructuredLog: entry => whitespaceLogs.push(entry),
+		bearerTokens: { personal: 'token with whitespace' },
+	});
 	t.after(() => whitespaceToken.dispose());
 	const whitespaceUnavailable = await whitespaceToken.dispatchFetch(`${PUBLIC_URL}/.well-known/oauth-authorization-server`);
 	assert.equal(whitespaceUnavailable.status, 503);
+	const wsEvent = await waitForEvent(whitespaceLogs, event => event.event === 'worker_config_invalid' && event.reason === 'invalid_bearer_token');
+	assert.ok(wsEvent);
+	assert.doesNotMatch(JSON.stringify(wsEvent), /token with whitespace|allowed@example\.com/);
+
+	const missingBindingLogs = [];
+	const missingBinding = createRuntime({
+		onStructuredLog: entry => missingBindingLogs.push(entry),
+		accounts: [{ id: 'personal', email: 'allowed@example.com', binding: 'JOPLIN_MCP_MISSING', port: 41191 }],
+	});
+	t.after(() => missingBinding.dispose());
+	assert.equal((await missingBinding.dispatchFetch(`${PUBLIC_URL}/.well-known/oauth-authorization-server`)).status, 503);
+	assert.ok(await waitForEvent(missingBindingLogs, event => event.event === 'worker_config_invalid' && event.reason === 'missing_account_binding'));
 });
 
 test('rate limits authorization and token routes by client IP', async t => {
@@ -773,14 +808,16 @@ test('handles JWKS outages, per-request email revocation, upstream 401->502, and
 	assert.equal(transportFailure.status, 502);
 	assert.deepEqual(await transportFailure.json(), { error: 'upstream_unavailable' });
 
-	assert.ok(await waitForEvent(forwardLogs, event => event.event === 'mcp_forwarding_failure' && event.layer === 'upstream_http' && event.status === 401));
-	const transportEvent = await waitForEvent(forwardLogs, event => event.event === 'mcp_forwarding_failure' && event.layer === 'vpc_service_binding');
+	assert.ok(await waitForEvent(forwardLogs, event => event.event === 'mcp_forwarding_failure' && event.layer === 'upstream_http' && event.status === 401 && event.account_id === 'personal'));
+	const transportEvent = await waitForEvent(forwardLogs, event => event.event === 'mcp_forwarding_failure' && event.layer === 'vpc_service_binding' && event.account_id === 'personal');
 	assert.ok(transportEvent, 'Expected vpc_service_binding failure log');
 	assert.ok(Array.isArray(transportEvent.error?.stack) && transportEvent.error.stack.length > 0, `Expected non-empty workerd stack frames, got: ${JSON.stringify(transportEvent)}`);
 	assert.equal(transportEvent.error?.message, undefined);
 
-	// Per-request ALLOWED_GOOGLE_EMAIL revocation rejects an already-issued token with 403.
-	const revokedRuntime = createRuntime({ variables: { ALLOWED_GOOGLE_EMAIL: 'someone-else@example.com' } });
+	// Per-request account email revocation rejects an already-issued token with 403 (even before scope check).
+	const revokedRuntime = createRuntime({
+		accounts: [{ id: 'personal', email: 'someone-else@example.com', binding: 'JOPLIN_MCP', port: 41191 }],
+	});
 	t.after(() => revokedRuntime.dispose());
 	const sourceKv = await runtime.getKVNamespace('OAUTH_KV');
 	const targetKv = await revokedRuntime.getKVNamespace('OAUTH_KV');
@@ -796,6 +833,21 @@ test('handles JWKS outages, per-request email revocation, upstream 401->502, and
 	assert.equal(revoked.status, 403);
 	assert.equal(revoked.headers.get('Cache-Control'), 'no-store');
 	assert.equal(revoked.headers.get('X-Content-Type-Options'), 'nosniff');
+
+	// Strip scope on the token record: authorization denial (403 plain) must still win over insufficient_scope.
+	const [userId, grantId] = credentials.refresh_token.split(':');
+	for (const { name } of (await targetKv.list({ prefix: `token:${userId}:${grantId}:` })).keys) {
+		const record = await targetKv.get(name, { type: 'json' });
+		await targetKv.put(name, JSON.stringify({ ...record, scope: [], grant: { ...record.grant, scope: [] } }));
+	}
+	const revokedNoScope = await revokedRuntime.dispatchFetch(`${PUBLIC_URL}/mcp`, {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${credentials.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	});
+	assert.equal(revokedNoScope.status, 403);
+	assert.equal(await revokedNoScope.text(), 'Access denied.');
+	assert.equal(revokedNoScope.headers.get('WWW-Authenticate'), null);
 
 	const revokedRefresh = await revokedRuntime.dispatchFetch(`${PUBLIC_URL}/token`, {
 		method: 'POST',
@@ -819,16 +871,38 @@ test('handles JWKS outages, per-request email revocation, upstream 401->502, and
 	assert.equal(revokedAccess.status, 401);
 });
 
-test('rejects dynamic registration when the daily pre-sign-in write budget is exhausted', async t => {
+test('rejects dynamic registration when the daily pre-sign-in write budget is exhausted and skips budget on invalid input', async t => {
 	const runtime = createRuntime({ rateLimit: { limit: 100, period: 60 } });
 	t.after(() => runtime.dispose());
+	const origin = 'https://client.example.test';
+
+	// Malformed JSON and blocked redirect URI schemes must not burn daily write budget.
+	const malformed = await runtime.dispatchFetch(`${PUBLIC_URL}/register`, {
+		method: 'POST',
+		headers: { Origin: origin, 'Content-Type': 'application/json' },
+		body: '{not-json',
+	});
+	assert.equal(malformed.status, 400);
+	const blockedScheme = await runtime.dispatchFetch(`${PUBLIC_URL}/register`, {
+		method: 'POST',
+		headers: { Origin: origin, 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			redirect_uris: ['ftp://example.test/cb'],
+			token_endpoint_auth_method: 'none',
+			grant_types: ['authorization_code'],
+			response_types: ['code'],
+		}),
+	});
+	assert.equal(blockedScheme.status, 400);
+	assert.equal((await blockedScheme.json()).error, 'invalid_redirect_uri');
+
 	const budget = await runtime.getDurableObjectNamespace('OAUTH_WRITE_BUDGET');
 	const stub = budget.getByName('oauth-writes');
+	// All 100 reservations remain available because malformed JSON and blocked schemes consumed 0.
 	for (let reservation = 0; reservation < 100; reservation += 1) {
 		assert.equal(await stub.reserve(), 0);
 	}
 
-	const origin = 'https://client.example.test';
 	const response = await runtime.dispatchFetch(`${PUBLIC_URL}/register`, {
 		method: 'POST',
 		headers: { Origin: origin, 'Content-Type': 'application/json' },
@@ -1052,4 +1126,333 @@ test('forwards per-client attribution for new grants and cached fallback lookups
 	await oauthKv.put(`client:${legacyError.clientId}`, validLegacyClientRaw);
 	const legacyErrorSecond = await callMcp(legacyError.accessToken);
 	assert.equal(legacyErrorSecond.get('x-mcp-oauth-client-name'), encodeURIComponent('Recovered Client'));
+});
+
+test('routes multiple accounts via /mcp and /mcp/<id> with strict audience isolation and legacy grant compatibility', async t => {
+	const { privateKey, publicKey } = await generateKeyPair('RS256');
+	const jwk = { ...await exportJWK(publicKey), kid: 'test-key', alg: 'RS256' };
+	const accounts = [
+		{ id: 'personal', email: 'alice@example.com', binding: 'JOPLIN_MCP', port: 41191 },
+		{ id: 'work', email: 'bob@example.com', binding: 'JOPLIN_MCP_WORK', port: 41192 },
+	];
+	const bearerTokens = {
+		personal: 'personal-bearer-secret',
+		work: 'work-bearer-secret',
+	};
+	const hits = [];
+	let currentGoogleEmail = 'alice@example.com';
+	let currentGoogleSub = 'google-sub-alice';
+	let googleNonce;
+
+	const runtime = createRuntime({
+		accounts,
+		bearerTokens,
+		rateLimit: { limit: 100, period: 60 },
+		sidecarBindings: {
+			JOPLIN_MCP: {
+				type: 'fetcher',
+				handler: async request => {
+					hits.push({
+						binding: 'JOPLIN_MCP',
+						url: request.url,
+						auth: request.headers.get('Authorization'),
+					});
+					return Response.json({ jsonrpc: '2.0', id: 1, result: { account: 'personal' } });
+				},
+			},
+			JOPLIN_MCP_WORK: {
+				type: 'fetcher',
+				handler: async request => {
+					hits.push({
+						binding: 'JOPLIN_MCP_WORK',
+						url: request.url,
+						auth: request.headers.get('Authorization'),
+					});
+					return Response.json({ jsonrpc: '2.0', id: 1, result: { account: 'work' } });
+				},
+			},
+		},
+		outboundHandler: async request => {
+			const url = new URL(request.url);
+			if (url.href === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: [jwk] });
+			if (url.href === 'https://oauth2.googleapis.com/token') {
+				const idToken = await new SignJWT({ email: currentGoogleEmail, email_verified: true, nonce: googleNonce })
+					.setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer('https://accounts.google.com')
+					.setAudience(CLIENT_ID).setSubject(currentGoogleSub).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+				return Response.json({ id_token: idToken });
+			}
+			throw new Error(`Unexpected public HTTP request: ${url.href}`);
+		},
+	});
+	t.after(() => runtime.dispose());
+
+	const oauthKv = await runtime.getKVNamespace('OAUTH_KV');
+	const send = (path, init) => runtime.dispatchFetch(`${PUBLIC_URL}${path}`, { redirect: 'manual', ...init });
+
+	// 1. AS metadata lists generic and per-account protected resources; PRM discovery matches exact routes only.
+	const asMetadata = await (await send('/.well-known/oauth-authorization-server')).json();
+	assert.deepEqual(asMetadata.protected_resources, [
+		`${PUBLIC_URL}/mcp`,
+		`${PUBLIC_URL}/mcp/personal`,
+		`${PUBLIC_URL}/mcp/work`,
+	]);
+	for (const [path, expectedResource, expectedName] of [
+		['/mcp', `${PUBLIC_URL}/mcp`, 'Joplin MCP'],
+		['/mcp/personal', `${PUBLIC_URL}/mcp/personal`, 'Joplin MCP (personal)'],
+		['/mcp/work', `${PUBLIC_URL}/mcp/work`, 'Joplin MCP (work)'],
+	]) {
+		const meta = await send(`/.well-known/oauth-protected-resource${path}`);
+		assert.equal(meta.status, 200);
+		const json = await meta.json();
+		assert.equal(json.resource, expectedResource);
+		assert.equal(json.resource_name, expectedName);
+		assert.deepEqual(json.scopes_supported, ['mcp']);
+
+		const challengeRes = await send(path, { method: 'POST', body: '{}' });
+		assert.equal(challengeRes.status, 401);
+		assert.match(challengeRes.headers.get('WWW-Authenticate'), /resource_metadata=/);
+		assert.match(challengeRes.headers.get('WWW-Authenticate'), /scope="mcp"/);
+	}
+	assert.equal((await send('/.well-known/oauth-protected-resource')).status, 404);
+	assert.equal((await send('/.well-known/oauth-protected-resource/mcp/unknown')).status, 404);
+	const unknownMcp = await send('/mcp/unknown', { method: 'POST', body: '{}' });
+	assert.equal(unknownMcp.status, 404);
+	assert.deepEqual(await unknownMcp.json(), { error: 'not_found' });
+
+	// Register one client shared across generic and per-account connectors.
+	const client = await (await send('/register', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			client_name: 'Multi-Account Client',
+			redirect_uris: ['https://client.example.test/callback'],
+			token_endpoint_auth_method: 'none',
+			grant_types: ['authorization_code', 'refresh_token'],
+			response_types: ['code'],
+		}),
+	})).json();
+
+	/** Drive consent + Google sign-in for a target resource URI and return callback response + consent HTML. */
+	async function runAuthorize(resource, googleEmail, googleSub) {
+		currentGoogleEmail = googleEmail;
+		currentGoogleSub = googleSub;
+		const verifier = 'd'.repeat(43);
+		const params = new URLSearchParams({
+			client_id: client.client_id,
+			redirect_uri: 'https://client.example.test/callback',
+			response_type: 'code',
+			state: 'multi-state',
+			scope: 'mcp',
+			code_challenge: await challenge(verifier),
+			code_challenge_method: 'S256',
+			...(resource ? { resource } : {}),
+		});
+		const page = await send(`/authorize?${params}`);
+		assert.equal(page.status, 200, await page.clone().text());
+		const html = await page.text();
+		const handle = html.match(/name="handle" value="([^"]+)"/)[1];
+		const approved = await send('/authorize', {
+			method: 'POST',
+			body: new URLSearchParams({ handle, decision: 'approve' }),
+			headers: { Cookie: cookie(page, '__Host-oauth-consent-') },
+		});
+		assert.equal(approved.status, 302);
+		const googleUrl = new URL(approved.headers.get('Location'));
+		assert.equal(googleUrl.searchParams.get('prompt'), 'select_account');
+		assert.equal(googleUrl.searchParams.has('login_hint'), false);
+		googleNonce = googleUrl.searchParams.get('nonce');
+		const callbackRes = await send(`/oauth/google/callback?${new URLSearchParams({ code: 'g-code', state: googleUrl.searchParams.get('state') })}`, {
+			headers: { Cookie: cookie(approved, '__Host-oauth-upstream-') },
+		});
+		assert.equal(callbackRes.status, 302);
+		return { html, callbackRes, verifier };
+	}
+
+	/** Exchange an authorization code for access and refresh tokens. */
+	async function exchangeCode(callbackRes, verifier, resource) {
+		const code = new URL(callbackRes.headers.get('Location')).searchParams.get('code');
+		assert.ok(code, `Expected authorization code, got ${callbackRes.headers.get('Location')}`);
+		const tokenRes = await send('/token', {
+			method: 'POST',
+			body: new URLSearchParams({
+				grant_type: 'authorization_code',
+				client_id: client.client_id,
+				code,
+				code_verifier: verifier,
+				redirect_uri: 'https://client.example.test/callback',
+				...(resource ? { resource } : {}),
+			}),
+		});
+		assert.equal(tokenRes.status, 200, await tokenRes.clone().text());
+		return tokenRes.json();
+	}
+
+	// 2. Consent displays slug (never email) for /mcp/work, generic title for /mcp.
+	const workAuth = await runAuthorize(`${PUBLIC_URL}/mcp/work`, 'bob@example.com', 'google-sub-bob');
+	assert.match(workAuth.html, /<title>Connect to Joplin \(work\)<\/title>/);
+	assert.match(workAuth.html, /<h1>Connect to Joplin \(work\)<\/h1>/);
+	assert.equal(workAuth.html.includes('bob@example.com'), false);
+	assert.equal(workAuth.html.includes('alice@example.com'), false);
+	const workTokens = await exchangeCode(workAuth.callbackRes, workAuth.verifier, `${PUBLIC_URL}/mcp/work`);
+
+	// 3. Simultaneous token for same clientId on /mcp/personal coexists with /mcp/work.
+	const personalAuth = await runAuthorize(`${PUBLIC_URL}/mcp/personal`, 'alice@example.com', 'google-sub-alice');
+	assert.match(personalAuth.html, /<title>Connect to Joplin \(personal\)<\/title>/);
+	assert.equal(personalAuth.html.includes('alice@example.com'), false);
+	const personalTokens = await exchangeCode(personalAuth.callbackRes, personalAuth.verifier, `${PUBLIC_URL}/mcp/personal`);
+
+	const workCall = await send('/mcp/work', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${workTokens.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	});
+	assert.equal(workCall.status, 200);
+	assert.deepEqual(await workCall.json(), { jsonrpc: '2.0', id: 1, result: { account: 'work' } });
+	assert.deepEqual(hits.at(-1), { binding: 'JOPLIN_MCP_WORK', url: 'http://localhost:41192/mcp', auth: 'Bearer work-bearer-secret' });
+
+	const personalCall = await send('/mcp/personal', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${personalTokens.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	});
+	assert.equal(personalCall.status, 200);
+	assert.deepEqual(await personalCall.json(), { jsonrpc: '2.0', id: 1, result: { account: 'personal' } });
+	assert.deepEqual(hits.at(-1), { binding: 'JOPLIN_MCP', url: 'http://localhost:41191/mcp', auth: 'Bearer personal-bearer-secret' });
+
+	// 4. Generic /mcp routes Email A -> JOPLIN_MCP and Email B -> JOPLIN_MCP_WORK.
+	const genericAliceAuth = await runAuthorize(`${PUBLIC_URL}/mcp`, 'alice@example.com', 'google-sub-alice');
+	assert.match(genericAliceAuth.html, /<title>Connect to Joplin<\/title>/);
+	const genericAliceTokens = await exchangeCode(genericAliceAuth.callbackRes, genericAliceAuth.verifier, `${PUBLIC_URL}/mcp`);
+
+	const genericBobAuth = await runAuthorize(`${PUBLIC_URL}/mcp`, 'bob@example.com', 'google-sub-bob');
+	const genericBobTokens = await exchangeCode(genericBobAuth.callbackRes, genericBobAuth.verifier, `${PUBLIC_URL}/mcp`);
+
+	assert.equal((await send('/mcp', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${genericAliceTokens.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	})).status, 200);
+	assert.deepEqual(hits.at(-1), { binding: 'JOPLIN_MCP', url: 'http://localhost:41191/mcp', auth: 'Bearer personal-bearer-secret' });
+
+	assert.equal((await send('/mcp', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${genericBobTokens.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	})).status, 200);
+	assert.deepEqual(hits.at(-1), { binding: 'JOPLIN_MCP_WORK', url: 'http://localhost:41192/mcp', auth: 'Bearer work-bearer-secret' });
+
+	// 5. Cross-resource audience isolation: /mcp and /mcp/personal tokens rejected (401) at /mcp/work.
+	for (const badToken of [genericBobTokens.access_token, personalTokens.access_token]) {
+		const crossRes = await send('/mcp/work', {
+			method: 'POST',
+			headers: { Authorization: `Bearer ${badToken}`, 'Content-Type': 'application/json' },
+			body: '{}',
+		});
+		assert.equal(crossRes.status, 401);
+	}
+
+	// 6. Mismatched email on /mcp/work returns RFC 6749 error=access_denied redirect with cookie cleanup and no grant.
+	const grantsBefore = (await oauthKv.list({ prefix: 'grant:google-sub-alice:' })).keys.length;
+	const mismatch = await runAuthorize(`${PUBLIC_URL}/mcp/work`, 'alice@example.com', 'google-sub-alice');
+	const mismatchDest = new URL(mismatch.callbackRes.headers.get('Location'));
+	assert.equal(mismatchDest.origin, 'https://client.example.test');
+	assert.equal(mismatchDest.searchParams.get('error'), 'access_denied');
+	assert.equal(mismatchDest.searchParams.get('state'), 'multi-state');
+	assert.equal(mismatchDest.searchParams.get('iss'), PUBLIC_URL);
+	assert.equal(mismatchDest.searchParams.has('code'), false);
+	const cleanupCookie = mismatch.callbackRes.headers.getSetCookie().find(value => value.startsWith('__Host-oauth-upstream-'));
+	assert.ok(cleanupCookie && /Max-Age=0/i.test(cleanupCookie), `Expected upstream cookie cleanup, got ${JSON.stringify(mismatch.callbackRes.headers.getSetCookie())}`);
+	const grantsAfter = (await oauthKv.list({ prefix: 'grant:google-sub-alice:' })).keys.length;
+	assert.equal(grantsAfter, grantsBefore);
+
+	// 7. Backward-compatibility regression: legacy KV grant/token with resource="/mcp" AND with resource=undefined.
+	// 7a. Bound legacy grant (`resource: "${PUBLIC_URL}/mcp"` without `clientName`).
+	const [aliceUserId, aliceGrantId] = genericAliceTokens.refresh_token.split(':');
+	await rewriteTokenProps(oauthKv, genericAliceTokens.access_token, aliceUserId, aliceGrantId, props => {
+		delete props.clientName;
+		return props;
+	});
+	const legacyBoundCall = await send('/mcp', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${genericAliceTokens.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	});
+	assert.equal(legacyBoundCall.status, 200);
+	const legacyBoundRefresh = await send('/token', {
+		method: 'POST',
+		body: new URLSearchParams({
+			grant_type: 'refresh_token',
+			client_id: client.client_id,
+			refresh_token: genericAliceTokens.refresh_token,
+		}),
+	});
+	assert.equal(legacyBoundRefresh.status, 200, await legacyBoundRefresh.clone().text());
+
+	// 7b. Pre-resource legacy grant (`resource: undefined`, token `audience: undefined`) works on /mcp and refresh.
+	const refreshedBound = await legacyBoundRefresh.json();
+	const [, refreshedGrantId] = refreshedBound.refresh_token.split(':');
+	assert.equal(refreshedGrantId, aliceGrantId);
+	const aliceGrantKey = `grant:${aliceUserId}:${aliceGrantId}`;
+	const aliceGrantRecord = await oauthKv.get(aliceGrantKey, { type: 'json' });
+	delete aliceGrantRecord.resource;
+	await oauthKv.put(aliceGrantKey, JSON.stringify(aliceGrantRecord));
+	const aliceTokenKeys = (await oauthKv.list({ prefix: `token:${aliceUserId}:${aliceGrantId}:` })).keys;
+	assert.ok(aliceTokenKeys.length >= 1);
+	for (const { name } of aliceTokenKeys) {
+		const tokenRecord = await oauthKv.get(name, { type: 'json' });
+		delete tokenRecord.audience;
+		await oauthKv.put(name, JSON.stringify(tokenRecord));
+	}
+	const legacyUnboundCall = await send('/mcp', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${refreshedBound.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	});
+	assert.equal(legacyUnboundCall.status, 200);
+	assert.deepEqual(hits.at(-1), { binding: 'JOPLIN_MCP', url: 'http://localhost:41191/mcp', auth: 'Bearer personal-bearer-secret' });
+	const legacyUnboundAtWork = await send('/mcp/work', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${refreshedBound.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	});
+	assert.equal(legacyUnboundAtWork.status, 401);
+	const legacyUnboundRefresh = await send('/token', {
+		method: 'POST',
+		body: new URLSearchParams({
+			grant_type: 'refresh_token',
+			client_id: client.client_id,
+			refresh_token: refreshedBound.refresh_token,
+		}),
+	});
+	assert.equal(legacyUnboundRefresh.status, 200, await legacyUnboundRefresh.clone().text());
+	const backfilledGrant = await oauthKv.get(aliceGrantKey, { type: 'json' });
+	assert.equal(backfilledGrant.resource, `${PUBLIC_URL}/mcp`);
+
+	// 8. Removing an account immediately blocks active access tokens (403) and refresh tokens (invalid_grant).
+	const removedWorkRuntime = createRuntime({
+		accounts: [{ id: 'personal', email: 'alice@example.com', binding: 'JOPLIN_MCP', port: 41191 }],
+		bearerTokens: { personal: 'personal-bearer-secret' },
+	});
+	t.after(() => removedWorkRuntime.dispose());
+	const removedKv = await removedWorkRuntime.getKVNamespace('OAUTH_KV');
+	for (const { name } of (await oauthKv.list()).keys) {
+		const value = await oauthKv.get(name);
+		if (value !== null) await removedKv.put(name, value);
+	}
+	const removedGenericCall = await removedWorkRuntime.dispatchFetch(`${PUBLIC_URL}/mcp`, {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${genericBobTokens.access_token}`, 'Content-Type': 'application/json' },
+		body: '{}',
+	});
+	assert.equal(removedGenericCall.status, 403);
+	const removedGenericRefresh = await removedWorkRuntime.dispatchFetch(`${PUBLIC_URL}/token`, {
+		method: 'POST',
+		body: new URLSearchParams({
+			grant_type: 'refresh_token',
+			client_id: client.client_id,
+			refresh_token: genericBobTokens.refresh_token,
+		}),
+	});
+	assert.equal(removedGenericRefresh.status, 400);
+	assert.equal((await removedGenericRefresh.json()).error, 'invalid_grant');
 });

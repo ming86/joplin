@@ -8,7 +8,14 @@
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
     "PUBLIC_URL": "https://joplin-mcp.example.com",
-    "ALLOWED_GOOGLE_EMAIL": "allowed@example.com"
+    "MCP_ACCOUNTS": [
+      {
+        "id": "personal",
+        "email": "allowed@example.com",
+        "binding": "JOPLIN_MCP",
+        "port": 41191
+      }
+    ]
   },
   // Stores OAuth provider state and one-time transaction data.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],

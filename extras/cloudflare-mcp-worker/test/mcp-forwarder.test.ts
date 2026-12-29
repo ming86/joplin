@@ -1,25 +1,29 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { mcpForwarder } from '../src/mcp-forwarder.js';
-
-type ForwarderEnv = {
-	JOPLIN_MCP: Fetcher;
-	JOPLIN_MCP_BEARER_TOKEN: string;
-};
+import { mcpForwarder, type McpForwarderTarget } from '../src/mcp-forwarder.js';
 
 /** Substitute the private service binding without changing global OAuth HTTP fetches. */
 let sidecarFetch: Fetcher['fetch'] = async () => {
 	throw new Error('Unexpected sidecar request');
 };
 
-function makeEnv(overrides: Partial<ForwarderEnv> = {}): ForwarderEnv {
+function makeTarget(overrides: {
+	expectedPathname?: string;
+	accountId?: string;
+	endpoint?: string;
+	bearerToken?: string;
+} = {}): McpForwarderTarget {
 	return {
-		JOPLIN_MCP: {
-			fetch: (input, init) => sidecarFetch(input, init),
-			connect: () => { throw new Error('Unexpected TCP connection'); },
+		expectedPathname: overrides.expectedPathname ?? '/mcp',
+		upstream: {
+			accountId: overrides.accountId ?? 'personal',
+			binding: {
+				fetch: (input, init) => sidecarFetch(input, init),
+				connect: () => { throw new Error('Unexpected TCP connection'); },
+			},
+			endpoint: overrides.endpoint ?? 'http://localhost:41191/mcp',
+			bearerToken: overrides.bearerToken ?? 'sidecar-secret',
 		},
-		JOPLIN_MCP_BEARER_TOKEN: 'sidecar-secret',
-		...overrides,
 	};
 }
 
@@ -61,11 +65,10 @@ afterEach(() => {
 	sidecarFetch = async () => { throw new Error('Unexpected sidecar request'); };
 });
 
-test('forwards authenticated MCP requests without using the registration rate limiter or forwarding inert session headers', async () => {
+test('forwards authenticated MCP requests to the parameterized account target without inert session headers', async () => {
 	let fetchTarget: URL | undefined;
 	let fetchInit: RequestInit | undefined;
-	let limiterCalls = 0;
-	const request = makeRequest('/mcp?route=/admin', {
+	const request = makeRequest('/mcp/work?route=/admin', {
 		headers: {
 			Authorization: 'Bearer another-oauth-token',
 			Cookie: 'session=another-client-cookie',
@@ -100,23 +103,20 @@ test('forwards authenticated MCP requests without using the registration rate li
 		});
 	};
 
-	const env = {
-		...makeEnv(),
-		MCP_RATE_LIMITER: {
-			limit: async () => {
-				limiterCalls += 1;
-				return { success: false };
-			},
-		},
-	};
-	const response = await mcpForwarder(request, env);
+	const target = makeTarget({
+		expectedPathname: '/mcp/work',
+		accountId: 'work',
+		endpoint: 'http://localhost:41192/mcp',
+		bearerToken: 'work-sidecar-secret',
+	});
+	const response = await mcpForwarder(request, target);
 
-	assert.equal(fetchTarget?.href, 'http://localhost:41191/mcp');
+	assert.equal(fetchTarget?.href, 'http://localhost:41192/mcp');
 	assert.equal(fetchInit?.method, 'POST');
 	assert.equal(fetchInit?.redirect, 'manual');
 	assert.equal(await new Response(fetchInit?.body as BodyInit).text(), await body);
 	const forwardedHeaders = new Headers(fetchInit?.headers);
-	assert.equal(forwardedHeaders.get('authorization'), 'Bearer sidecar-secret');
+	assert.equal(forwardedHeaders.get('authorization'), 'Bearer work-sidecar-secret');
 	assert.equal(forwardedHeaders.get('content-type'), 'application/json');
 	assert.equal(forwardedHeaders.get('content-encoding'), 'identity');
 	assert.equal(forwardedHeaders.get('accept'), 'application/json, text/event-stream');
@@ -126,7 +126,6 @@ test('forwards authenticated MCP requests without using the registration rate li
 	assert.equal(forwardedHeaders.get('origin'), 'https://client.example.test');
 	assert.equal(forwardedHeaders.has('cookie'), false);
 	assert.equal(forwardedHeaders.has('x-forwarded-for'), false);
-	assert.equal(limiterCalls, 0);
 	assert.equal(response.status, 200);
 	assert.equal(await response.text(), '{"jsonrpc":"2.0","id":1,"result":{}}');
 	assert.equal(response.headers.get('content-type'), 'application/json');
@@ -141,15 +140,15 @@ test('forwards authenticated MCP requests without using the registration rate li
 	assert.equal(response.headers.get('cache-control'), 'no-store');
 });
 
-test('rejects other paths and methods without contacting the sidecar', async () => {
+test('rejects mismatched paths and non-POST methods without contacting the sidecar', async () => {
 	let calls = 0;
 	sidecarFetch = async () => {
 		calls += 1;
 		return new Response('unexpected');
 	};
 
-	const pathResponse = await mcpForwarder(makeRequest('/admin'), makeEnv());
-	const methodResponse = await mcpForwarder(makeRequest('/mcp', { method: 'GET', body: undefined }), makeEnv());
+	const pathResponse = await mcpForwarder(makeRequest('/mcp'), makeTarget({ expectedPathname: '/mcp/work' }));
+	const methodResponse = await mcpForwarder(makeRequest('/mcp/work', { method: 'GET', body: undefined }), makeTarget({ expectedPathname: '/mcp/work' }));
 
 	assert.equal(pathResponse.status, 404);
 	assert.equal(methodResponse.status, 405);
@@ -157,7 +156,7 @@ test('rejects other paths and methods without contacting the sidecar', async () 
 	assert.equal(calls, 0);
 });
 
-test('logs safe Node and workerd stack frames without error headlines and does not retry or change the 502 response', async () => {
+test('logs account_id and safe Node/workerd stack frames without error headlines, tokens, or retries', async () => {
 	let calls = 0;
 	sidecarFetch = async () => {
 		calls += 1;
@@ -184,10 +183,15 @@ test('logs safe Node and workerd stack frames without error headlines and does n
 		throw error;
 	};
 
-	const request = makeRequest('/mcp?route=private-route', {
+	const request = makeRequest('/mcp/work?route=private-route', {
 		body: '{"text":"private-request-note-body"}',
 	});
-	const { result: response, logs } = await captureErrorLogs(() => mcpForwarder(request, makeEnv()));
+	const { result: response, logs } = await captureErrorLogs(() => mcpForwarder(request, makeTarget({
+		expectedPathname: '/mcp/work',
+		accountId: 'work',
+		endpoint: 'http://localhost:41192/mcp',
+		bearerToken: 'secret-work-token-value',
+	})));
 
 	assert.equal(calls, 1);
 	assert.equal(response.status, 502);
@@ -198,6 +202,7 @@ test('logs safe Node and workerd stack frames without error headlines and does n
 		event: string;
 		operation: string;
 		layer: string;
+		account_id: string;
 		elapsed_ms: number;
 		error: {
 			name: string;
@@ -213,6 +218,7 @@ test('logs safe Node and workerd stack frames without error headlines and does n
 	assert.equal(log.event, 'mcp_forwarding_failure');
 	assert.equal(log.operation, 'forward_mcp');
 	assert.equal(log.layer, 'vpc_service_binding');
+	assert.equal(log.account_id, 'work');
 	assert.equal(typeof log.elapsed_ms, 'number');
 	assert.equal(log.error.name, 'TypeError');
 	assert.equal(log.error.message, 'Network connection lost.');
@@ -227,10 +233,10 @@ test('logs safe Node and workerd stack frames without error headlines and does n
 	assert.equal(log.error.cause.cause.errno, -111);
 	assert.equal(log.error.cause.cause.syscall, 'connect');
 	assert.equal(log.error.cause.cause.message, undefined);
-	assert.doesNotMatch(JSON.stringify(log), /PRIVATE_NOTE_TEXT|PRIVATE_ERROR_HEADLINE|PRIVATE_STACK_HEADLINE|private-query|private-request-note-body|private-route|user@secret|leakHash|evil\.example/);
+	assert.doesNotMatch(JSON.stringify(log), /PRIVATE_NOTE_TEXT|PRIVATE_ERROR_HEADLINE|PRIVATE_STACK_HEADLINE|private-query|private-request-note-body|private-route|user@secret|leakHash|evil\.example|secret-work-token-value/);
 });
 
-test('translates upstream 401 to 502 while forwarding 403/5xx/4xx and logging auth and server errors', async () => {
+test('translates upstream 401 to 502 while forwarding 403/5xx/4xx and logging account_id without secrets', async () => {
 	const upstreamResponses = [
 		new Response('private authentication response', { status: 401 }),
 		new Response('{"error":"origin_not_allowed"}', { status: 403, headers: { 'Content-Type': 'application/json' } }),
@@ -238,12 +244,13 @@ test('translates upstream 401 to 502 while forwarding 403/5xx/4xx and logging au
 		new Response('private client response', { status: 400 }),
 	];
 	sidecarFetch = async () => upstreamResponses.shift()!;
+	const target = makeTarget({ accountId: 'work', bearerToken: 'secret-work-token' });
 
 	const { result: responses, logs } = await captureErrorLogs(async () => Promise.all([
-		mcpForwarder(makeRequest(), makeEnv()),
-		mcpForwarder(makeRequest(), makeEnv()),
-		mcpForwarder(makeRequest(), makeEnv()),
-		mcpForwarder(makeRequest(), makeEnv()),
+		mcpForwarder(makeRequest(), target),
+		mcpForwarder(makeRequest(), target),
+		mcpForwarder(makeRequest(), target),
+		mcpForwarder(makeRequest(), target),
 	]));
 
 	assert.deepEqual(responses.map(response => response.status), [502, 403, 503, 400]);
@@ -256,12 +263,14 @@ test('translates upstream 401 to 502 while forwarding 403/5xx/4xx and logging au
 	assert.equal(responses[0]!.headers.get('cache-control'), 'no-store');
 	assert.equal(responses[0]!.headers.get('x-content-type-options'), 'nosniff');
 	assert.equal(logs.length, 3);
-	const entries = logs.map(log => JSON.parse(log) as { operation: string; layer: string; elapsed_ms: number; status: number });
+	const entries = logs.map(log => JSON.parse(log) as { operation: string; layer: string; account_id: string; elapsed_ms: number; status: number });
 	assert.deepEqual(entries.map(entry => entry.status), [401, 403, 503]);
 	for (const entry of entries) {
 		assert.equal(entry.operation, 'forward_mcp');
 		assert.equal(entry.layer, 'upstream_http');
+		assert.equal(entry.account_id, 'work');
 		assert.equal(typeof entry.elapsed_ms, 'number');
+		assert.doesNotMatch(JSON.stringify(entry), /secret-work-token|@/);
 	}
 });
 
@@ -274,7 +283,7 @@ test('returns the sidecar write outcome without cancelling or retrying it', asyn
 		return new Response('{"result":{"written":true}}', { status: 201 });
 	};
 
-	const response = await mcpForwarder(makeRequest(), makeEnv());
+	const response = await mcpForwarder(makeRequest(), makeTarget());
 
 	assert.equal(calls, 1);
 	assert.equal(fetchSignal, undefined);
@@ -299,7 +308,7 @@ test('forwards sanitized authoritative client attribution and strips spoofed x-m
 				'X-MCP-OAuth-Client-Name': 'spoofed-client-name',
 			},
 		}),
-		makeEnv(),
+		makeTarget(),
 		{
 			clientId: '  client-123\u007f\u00e9  ',
 			clientName: `\u0000 ${unicodeName}\u001f\u007f `,
@@ -319,7 +328,7 @@ test('forwards sanitized authoritative client attribution and strips spoofed x-m
 				'X-MCP-OAuth-Client-Name': 'spoofed-client-name',
 			},
 		}),
-		makeEnv(),
+		makeTarget(),
 	);
 	assert.equal(seenHeaders[1]?.has('x-mcp-oauth-client-id'), false);
 	assert.equal(seenHeaders[1]?.has('x-mcp-oauth-client-name'), false);
@@ -336,7 +345,7 @@ test('forwards sanitized authoritative client attribution and strips spoofed x-m
 				'User-Agent': longAgent,
 			},
 		}),
-		makeEnv(),
+		makeTarget(),
 		{ clientId: longClientId, clientName: longUnicodeName },
 	);
 	assert.equal(seenHeaders[2]?.get('user-agent'), longAgent.slice(0, 256));
@@ -346,7 +355,7 @@ test('forwards sanitized authoritative client attribution and strips spoofed x-m
 	// Empty/control-only attribution values omit their respective headers.
 	await mcpForwarder(
 		makeRequest('/mcp', { headers: { 'Content-Type': 'application/json' } }),
-		makeEnv(),
+		makeTarget(),
 		{ clientId: ' \u007f\u00e9 ', clientName: '\u0000\u001f   \u007f' },
 	);
 	assert.equal(seenHeaders[3]?.has('x-mcp-oauth-client-id'), false);
