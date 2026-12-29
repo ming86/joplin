@@ -76,6 +76,21 @@ The default Cloudflare VPC Service route forwards to `http://localhost:41191/mcp
 
 To disable attachment mutations, set `JOPLIN_MCP_ALLOW_ATTACHMENT_WRITES=false` in the MCP role container environment, for example with Docker or Podman `-e JOPLIN_MCP_ALLOW_ATTACHMENT_WRITES=false`. The setting is read at MCP startup. Fleet passes it to account workers, but the native core does not receive it. Use an image built from a source revision containing this setting. After changing the environment value, restart or recreate the MCP process/container and refresh or reconnect clients that cache tool discovery; later value changes do not require rebuilding the image.
 
+## Multi-account container and Cloudflare VPC topology
+
+Run one isolated `core` and `mcp` pod or stack per account, with separate profile, semantic, and secret directories and unique credentials (`database-key`, `joplin-api-token`, `joplin-mcp-bearer`, and semantic secrets when enabled).
+
+Keep the internal `core` Data API configured at `api.port: 41190` on `127.0.0.1` inside each pod, and set a distinct `listenPort` (`41191`, `41192`, ...) in each account's `mcp` config. Publish that same port on host loopback (`127.0.0.1:<port>:<port>`) and match it in the Cloudflare VPC Service `--http-port` so the `Host` allowlist in `src/mcp/http.mjs` (`localhost:<listenPort>` and `127.0.0.1:<listenPort>`) succeeds without modifying runtime code.
+
+Create one Cloudflare VPC Service per account with `--ipv4 127.0.0.1 --http-port <port>` rather than `--hostname localhost` so the tunnel connects strictly over IPv4 and avoids `[::1]` loopback mismatch errors.
+
+## VPS at-rest encryption checklist
+
+- **SQLCipher coverage:** `database.sqlite` encrypts notes, FTS indexes, revisions, cached E2EE password, sync password, and `api.token`, explicitly running `PRAGMA cipher_plaintext_header_size = 0`. `semantic.sqlite` encrypts vectors and 320-character excerpts using SQLCipher 4 defaults via `PRAGMA cipher_compatibility = 4`, which also keeps a zero-byte plaintext header.
+- **Key-storage boundary:** SQLCipher provides offline at-rest protection only if `/run/secrets/*` key files are not stored on the same unencrypted persistent disk. Use an ephemeral `tmpfs` mount populated from an external secret manager at startup, or place secret files and data directories on host full-disk or LUKS volume encryption.
+- **Attachments boundary:** Files under `<profile>/resources/` are stored in plaintext once downloaded or decrypted. Setting `sync.resourceDownloadMode` to `"manual"` reduces exposure by avoiding eager downloads, while full at-rest protection requires host volume encryption.
+- **Live-host boundary:** While containers are running, VPS root access can read unlocked memory, mounted secrets, and decrypted notes.
+
 ## Health and deployment scope
 
 `GET /healthz` is an unauthenticated liveness check: HTTP 200 means the MCP listener is running. `GET /readyz` probes the configured core account and returns 503 if the API cannot respond. A ready response does not show that synchronization or decryption has completed. The image has no supervisor; each container runs one selected role.
