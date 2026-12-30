@@ -18,8 +18,8 @@ export { OAuthWriteBudget } from './oauth-write-budget';
 /** Maximum JSON client registration body; client metadata is small. */
 const MAX_REGISTRATION_BYTES = 16_384;
 
-/** Access tokens remain valid for one hour. */
-const ACCESS_TOKEN_TTL_SECONDS = 60 * 60;
+/** Access tokens remain valid for 24 hours. */
+const ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60;
 
 /** New refresh grants start with a 365-day lifetime. */
 const REFRESH_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60;

@@ -385,7 +385,7 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 	assert.equal(token.status, 200, await token.clone().text());
 	const credentials = await token.json();
 	assert.ok(credentials.access_token);
-	assert.equal(credentials.expires_in, 60 * 60);
+	assert.equal(credentials.expires_in, 24 * 60 * 60);
 	assert.equal(credentials.scope, 'mcp');
 	assert.ok(credentials.refresh_token);
 	const [userId, grantId] = credentials.refresh_token.split(':');
@@ -411,7 +411,7 @@ test('runs consent, Google OIDC, OAuth PKCE, scopes, TTL, private-use redirects,
 	assert.equal(refreshed.status, 200, await refreshed.clone().text());
 	const refreshedCredentials = await refreshed.json();
 	assert.ok(refreshedCredentials.access_token);
-	assert.equal(refreshedCredentials.expires_in, 60 * 60);
+	assert.equal(refreshedCredentials.expires_in, 24 * 60 * 60);
 	assert.equal(refreshedCredentials.scope, 'mcp');
 	assert.ok(refreshedCredentials.refresh_token);
 	assert.notEqual(refreshedCredentials.refresh_token, credentials.refresh_token);
