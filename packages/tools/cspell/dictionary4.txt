@@ -398,3 +398,9 @@ sharedterm
 cipherneedle
 conout
 reco
+simplewebauthn
+webauthn
+RPID
+CBOR
+safetynet
+linkpath

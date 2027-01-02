@@ -82,6 +82,7 @@ docs/**/*.mustache
 packages/generator-joplin/generators/app/templates/script/publish/dist/
 
 # AUTO-GENERATED - EXCLUDED TYPESCRIPT BUILD
+extras/cloudflare-mcp-worker/src/accounts.js
 extras/cloudflare-mcp-worker/src/auth-handler.js
 extras/cloudflare-mcp-worker/src/env.js
 extras/cloudflare-mcp-worker/src/google-oidc.js
@@ -89,6 +90,7 @@ extras/cloudflare-mcp-worker/src/index.js
 extras/cloudflare-mcp-worker/src/logger.js
 extras/cloudflare-mcp-worker/src/mcp-forwarder.js
 extras/cloudflare-mcp-worker/src/oauth-write-budget.js
+extras/cloudflare-mcp-worker/test/accounts.test.js
 extras/cloudflare-mcp-worker/test/google-oidc.test.js
 extras/cloudflare-mcp-worker/test/mcp-forwarder.test.js
 packages/app-cli/app/LinkSelector.js
@@ -372,8 +374,8 @@ packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/nodes/GroupNode.js
 packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/nodes/LinkNode.js
 packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/nodes/TextNode.js
 packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/nodes/handlePositions.js
-packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/nodes/stripUnsafeStyles.test.js
-packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/nodes/stripUnsafeStyles.js
+packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/nodes/stripUnsafeHtml.test.js
+packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/nodes/stripUnsafeHtml.js
 packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/nodes/useCardWheel.js
 packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/useCheckboxToggle.test.js
 packages/app-desktop/gui/NoteEditor/NoteBody/WhiteboardEditor/useCheckboxToggle.js
@@ -913,8 +915,12 @@ packages/app-mobile/components/accessibility/FocusControl/types.js
 packages/app-mobile/components/app-nav.js
 packages/app-mobile/components/base-screen.js
 packages/app-mobile/components/biometrics/BiometricPopup.js
+packages/app-mobile/components/biometrics/LockableContent.test.js
+packages/app-mobile/components/biometrics/LockableContent.js
 packages/app-mobile/components/biometrics/biometricAuthenticate.js
 packages/app-mobile/components/biometrics/sensorInfo.js
+packages/app-mobile/components/biometrics/shouldRelock.test.js
+packages/app-mobile/components/biometrics/shouldRelock.js
 packages/app-mobile/components/buttons/CardButton.js
 packages/app-mobile/components/buttons/FloatingActionButton.js
 packages/app-mobile/components/buttons/LabelledIconButton.js
@@ -1142,6 +1148,7 @@ packages/app-mobile/utils/fs-driver/fs-driver-rn.web.js
 packages/app-mobile/utils/fs-driver/fs-driver-rn.web.worker.test.js
 packages/app-mobile/utils/fs-driver/fs-driver-rn.web.worker.js
 packages/app-mobile/utils/fs-driver/runOnDeviceTests.js
+packages/app-mobile/utils/fs-driver/tarCreate.test.js
 packages/app-mobile/utils/fs-driver/tarCreate.js
 packages/app-mobile/utils/fs-driver/tarExtract.test.js
 packages/app-mobile/utils/fs-driver/tarExtract.js
@@ -1257,6 +1264,7 @@ packages/editor/CodeMirror/extensions/modifierKeyCssExtension.js
 packages/editor/CodeMirror/extensions/overwriteModeExtension.test.js
 packages/editor/CodeMirror/extensions/overwriteModeExtension.js
 packages/editor/CodeMirror/extensions/rendering/addFormattingClasses.js
+packages/editor/CodeMirror/extensions/rendering/indentWrappedListItems.js
 packages/editor/CodeMirror/extensions/rendering/renderBlockImages.test.js
 packages/editor/CodeMirror/extensions/rendering/renderBlockImages.js
 packages/editor/CodeMirror/extensions/rendering/renderTables.test.js
@@ -1792,6 +1800,7 @@ packages/lib/services/ai/tools/global/manageTags.js
 packages/lib/services/ai/tools/global/readImage.js
 packages/lib/services/ai/tools/global/readNote.js
 packages/lib/services/ai/tools/global/readNotes.js
+packages/lib/services/ai/tools/global/relatedNotes.js
 packages/lib/services/ai/tools/global/searchNotes.test.js
 packages/lib/services/ai/tools/global/searchNotes.js
 packages/lib/services/ai/tools/global/semanticSearchNotes.js
@@ -1900,6 +1909,7 @@ packages/lib/services/interop/InteropService_Importer_Custom.js
 packages/lib/services/interop/InteropService_Importer_EnexToHtml.js
 packages/lib/services/interop/InteropService_Importer_EnexToMd.test.js
 packages/lib/services/interop/InteropService_Importer_EnexToMd.js
+packages/lib/services/interop/InteropService_Importer_Jex.test.js
 packages/lib/services/interop/InteropService_Importer_Jex.js
 packages/lib/services/interop/InteropService_Importer_Md.test.js
 packages/lib/services/interop/InteropService_Importer_Md.js

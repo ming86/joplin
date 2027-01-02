@@ -100,7 +100,7 @@ Attach the archive and checksum here, or upload them to an artifact destination 
 
 If preparing an amd64 runtime is inconvenient, the complete `.yarn/cache` and exact manifests/lock/patches, plus source/toolchain inputs for native builds, are still useful. They do **not** replace a ready-made native runtime: cache archives are package inputs, and install/build scripts may separately need Node headers, SQLCipher source, native prebuilds or other assets. Include those needed inputs or document missing ones. An ARM64-only cache can omit platform-specific x64 packages.
 
-For a deliberately complete offline mirror, the receiving install would use the vendored Yarn with network disabled and immutable inputs, for example `YARN_ENABLE_NETWORK=0 node .yarn/releases/yarn-4.17.0.cjs install --immutable --immutable-cache`. That command cannot compensate for missing cached packages or unavailable native build inputs. Do not send an entire HOME/npm cache as a substitute; it may contain credentials and unrelated data.
+For a deliberately complete offline mirror, the receiving install would use the vendored Yarn with network disabled and immutable inputs, for example `YARN_ENABLE_NETWORK=0 node .yarn/releases/yarn-4.18.0.cjs install --immutable --immutable-cache`. That command cannot compensate for missing cached packages or unavailable native build inputs. Do not send an entire HOME/npm cache as a substitute; it may contain credentials and unrelated data.
 
 The **preferred first pack is the runnable x64 workspace plus native binding**, because it removes the immediate native/runtime blocker. A cache-only pack is a secondary option, not an additional mandatory deliverable.
 

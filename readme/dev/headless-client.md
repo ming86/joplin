@@ -39,11 +39,11 @@ References: [node-sqlite3 SQLCipher build instructions](https://github.com/TryGh
 From the repository root in an environment with dependencies available:
 
 ```sh
-node .yarn/releases/yarn-4.17.0.cjs install --immutable
-node .yarn/releases/yarn-4.17.0.cjs tsc
-node .yarn/releases/yarn-4.17.0.cjs workspace joplin build
-node .yarn/releases/yarn-4.17.0.cjs updateIgnored
-node .yarn/releases/yarn-4.17.0.cjs workspace joplin test-headless
+node .yarn/releases/yarn-4.18.0.cjs install --immutable
+node .yarn/releases/yarn-4.18.0.cjs tsc
+node .yarn/releases/yarn-4.18.0.cjs workspace joplin build
+node .yarn/releases/yarn-4.18.0.cjs updateIgnored
+node .yarn/releases/yarn-4.18.0.cjs workspace joplin test-headless
 
 # The external binding path must be set, or explicitly use the rebuilt 'sqlite3'.
 JOPLIN_TEST_SQLITE_MODULE="$JOPLIN_HEADLESS_SQLITE_MODULE" \

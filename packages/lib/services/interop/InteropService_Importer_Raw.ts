@@ -19,6 +19,8 @@ import isNoteLockEnabled from '../noteLock/isNoteLockEnabled';
 import NoteLockService from '../noteLock/NoteLockService';
 import NoteLockSession from '../noteLock/NoteLockSession';
 import NoteLockKey, { DecryptedNoteLockKey, noteLockKeyFileName } from '../noteLock/NoteLockKey';
+import JoplinError from '../../JoplinError';
+import resolvePathWithinDir from '../../utils/resolvePathWithinDir';
 
 const importableItemTypes = [BaseModel.TYPE_NOTE, BaseModel.TYPE_FOLDER, BaseModel.TYPE_RESOURCE, BaseModel.TYPE_TAG, BaseModel.TYPE_NOTE_TAG];
 
@@ -47,15 +49,15 @@ export default class InteropService_Importer_Raw extends InteropService_Importer
 		// A backup with locked notes carries their encrypted key (see the raw exporter).
 		let importNoteLockKey: DecryptedNoteLockKey = null;
 		let undecryptableNotes = 0;
-		if (isNoteLockEnabled() && await shim.fsDriver().exists(`${this.sourcePath_}/${noteLockKeyFileName}`)) {
+		if (await shim.fsDriver().exists(`${this.sourcePath_}/${noteLockKeyFileName}`)) {
 			const keyFile: MasterKeyEntity = JSON.parse(await shim.fsDriver().readFile(`${this.sourcePath_}/${noteLockKeyFileName}`));
 			const profileKeyId = NoteLockKey.instance().load()?.id;
 			if (keyFile?.id && this.options_.onNoteLockKey) {
 				importNoteLockKey = await this.options_.onNoteLockKey(keyFile);
-			} else if (keyFile?.id && !profileKeyId) {
+			} else if (isNoteLockEnabled() && keyFile?.id && !profileKeyId) {
 				// Without a handler, as for the CLI, nothing can update the notes.
 				result.warnings.push('The locked notes in this backup cannot be read, because no note lock key has been set up on this profile');
-			} else if (keyFile?.id && keyFile.id !== profileKeyId) {
+			} else if (isNoteLockEnabled() && keyFile?.id && keyFile.id !== profileKeyId) {
 				result.warnings.push('The locked notes in this backup have not been migrated to the current note lock key and will be unreadable');
 			}
 		}
@@ -122,6 +124,9 @@ export default class InteropService_Importer_Raw extends InteropService_Importer
 					continue;
 				}
 
+				// The ID is part of the resource path, and an empty one is not rejected by unserialize()
+				if (!item.id) throw new JoplinError('Missing item ID', 'malformedItem');
+
 				if (itemType === BaseModel.TYPE_NOTE) {
 					await setFolderToImportTo(item.parent_id);
 
@@ -171,7 +176,13 @@ export default class InteropService_Importer_Raw extends InteropService_Importer
 					const destPath = Resource.fullPath(item);
 
 					if (await shim.fsDriver().exists(sourceResourcePath)) {
-						await shim.fsDriver().copy(sourceResourcePath, destPath);
+						// Copy the link target, because copying a link would create a link in the profile
+						const realResourcePath = await shim.fsDriver().realPath(sourceResourcePath);
+						if (!resolvePathWithinDir(await shim.fsDriver().realPath(this.sourcePath_), realResourcePath)) {
+							result.warnings.push(sprintf('Skipped resource because it links to a file outside the imported directory: %s', sourceResourcePath));
+							continue;
+						}
+						await shim.fsDriver().copy(realResourcePath, destPath);
 					} else {
 						result.warnings.push(sprintf('Could not find resource file: %s', sourceResourcePath));
 					}

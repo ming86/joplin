@@ -16,6 +16,7 @@ const defaultEnvValues: EnvVariables = {
 
 	APP_NAME: 'Joplin Server',
 	APP_PORT: 22300,
+	APP_BIND_ADDRESS: '', // Leave empty to listen on all network interfaces
 	SIGNUP_ENABLED: false,
 	TERMS_ENABLED: false,
 	ACCOUNT_TYPES_ENABLED: false,
@@ -51,6 +52,11 @@ const defaultEnvValues: EnvVariables = {
 	// Lets apps sign in to the API with email and password.
 	// When disabled they must use the browser login. Web UI login is not affected
 	API_EMAIL_LOGIN_ENABLED: true,
+
+	// Lets users log in to the web UI with a passkey. Disabled by default because the apps cannot use them with Joplin
+	// Server, only with Joplin Cloud. When disabled, existing passkeys are kept but cannot be used.
+	// They also require LOCAL_AUTH_ENABLED, and APP_BASE_URL to be an HTTPS URL with a domain name, or localhost
+	PASSKEYS_ENABLED: false,
 
 	// ==================================================
 	// URL config
@@ -203,6 +209,7 @@ const defaultEnvValues: EnvVariables = {
 export interface EnvVariables {
 	APP_NAME: string;
 	APP_PORT: number;
+	APP_BIND_ADDRESS: string;
 	SIGNUP_ENABLED: boolean;
 	TERMS_ENABLED: boolean;
 	ACCOUNT_TYPES_ENABLED: boolean;
@@ -308,6 +315,7 @@ export interface EnvVariables {
 
 	LOCAL_AUTH_ENABLED: boolean;
 	API_EMAIL_LOGIN_ENABLED: boolean;
+	PASSKEYS_ENABLED: boolean;
 
 	TRANSCRIBE_ENABLED: boolean;
 	TRANSCRIBE_API_KEY: string;
