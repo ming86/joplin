@@ -898,8 +898,8 @@ test('rejects dynamic registration when the daily pre-sign-in write budget is ex
 
 	const budget = await runtime.getDurableObjectNamespace('OAUTH_WRITE_BUDGET');
 	const stub = budget.getByName('oauth-writes');
-	// All 100 reservations remain available because malformed JSON and blocked schemes consumed 0.
-	for (let reservation = 0; reservation < 100; reservation += 1) {
+	// All 50 reservations remain available because malformed JSON and blocked schemes consumed 0.
+	for (let reservation = 0; reservation < 50; reservation += 1) {
 		assert.equal(await stub.reserve(), 0);
 	}
 

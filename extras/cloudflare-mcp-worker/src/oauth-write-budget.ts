@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 /** Maximum number of pre-sign-in KV writes per Worker in a UTC day. */
-const DAILY_WRITE_LIMIT = 100;
+const DAILY_WRITE_LIMIT = 50;
 
 /** Length of a UTC day in milliseconds. */
 const UTC_DAY_MS = 86_400_000;
